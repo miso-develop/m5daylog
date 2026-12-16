@@ -453,6 +453,9 @@ void app_main(void) {
         return;
     }
 
+    // PoC: retain a short test recording even when booting with USB attached.
+    vTaskDelay(pdMS_TO_TICKS(12000));
+
     // On a normal boot, load durable pending state only after the recorder has
     // reached its known-good RECORDING baseline. rtc_correction_init() treats
     // live RTC transport as best-effort; only an unreadable durable pending

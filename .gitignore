@@ -30,6 +30,14 @@ private/
 secrets/
 credentials/
 recordings/
+Recordings/
+*.wav
+*.db
+*.sqlite
+*.sqlite3
+*.bin
+*.elf
+*.log
 audio-recordings/
 transcripts/
 daylogs/

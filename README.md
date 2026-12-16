@@ -2,6 +2,8 @@
 
 M5Stack device と Windows PC を組み合わせた local-first audio lifelog PoC です。
 
+このブランチの [Capsule 録音・Windows 自動取り込み PoC](poc/windows/README.md) では、USB 接続で録音を取り込み、原音を残して音量補正版を作成できます。
+
 ## Development workflow
 
 本 repository は Loop Engineering の Issue-driven workflow を採用します。
