@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ja"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; media-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>M5Daylog | 録音の聞き比べ</title>
+<style>
+body{background:#10292b;color:#f4f5eb;font:16px/1.65 system-ui,sans-serif;margin:8vh auto;padding:0 5%;max-width:680px}
+small{color:#89e3bd;letter-spacing:.14em}h1{margin:.2em 0}p{color:#c0d3cd}
+button,select{font:inherit;color:inherit;border:1px solid #658181;background:#193738;padding:.7em;border-radius:10px;cursor:pointer}
+select,audio{width:100%;margin:10px 0}option{background:#193738}section{display:flex;gap:12px;margin:15px 0}
+button{flex:1}button[aria-pressed=true]{background:#93edc3;color:#10292b;font-weight:bold}
+footer{border-top:1px solid #466566;margin-top:30px;padding-top:16px;color:#c0d3cd}
+</style>
+<small>M5DAYLOG　/　LOCAL AUDIO</small>
+<h1>録音の聞き比べ</h1>
+<p>最初は音量を下げてください。再生中にボタンを押すと、同じ位置から音を切り替えられます。</p>
+<label>録音の保存フォルダーを選択 <input type="file" webkitdirectory multiple></label>
+<p id="status">選んだフォルダーの原音と補正版をこの端末内で比較します。</p>
+<select id="track" aria-label="録音を選択" disabled></select>
+<section><button id="raw">A　原音</button><button id="enhanced">B　音量補正</button></section>
+<audio controls preload="metadata"></audio>
+<section><button id="jump"></button><button id="start">先頭から</button></section>
+<footer>補正版では低い周波数のノイズを抑え、静かな音を持ち上げ、大きな音には上限を設けています。音声はこのPC内のファイルから再生します。</footer>
+<script>
+const player=document.querySelector('audio'),choice=document.querySelector('select');
+const buttons=[...document.querySelectorAll('button')];
+let pairs=[],mode='raw',url;
+function loadTrack(next, reset=false){
+ const pair=pairs[choice.selectedIndex];
+ if(!pair)return;
+ const pos=reset?0:player.currentTime, resume=!reset&&!player.paused;
+ mode=next;
+ for(const key of ['raw','enhanced'])document.getElementById(key).setAttribute('aria-pressed',key===mode);
+ if(url)URL.revokeObjectURL(url);
+ url=URL.createObjectURL(pair[mode]);
+ player.src=url;
+ player.currentTime=pos;
+ if(resume)player.play();
+}
+function selectFolder(event){
+ player.pause();
+ player.removeAttribute('src');
+ player.load();
+ if(url)URL.revokeObjectURL(url);
+ url=null;
+ const found=new Map();
+ for(const file of event.target.files){
+  const parts=file.webkitRelativePath.split('/');
+  const name=parts.pop(),kind=parts.pop();
+  if(!['raw','enhanced'].includes(kind)||!name.toLowerCase().endsWith('.wav'))continue;
+  const key=[...parts.slice(1),name].join('/');
+  if(!found.has(key))found.set(key,{key});
+  found.get(key)[kind]=file;
+ }
+ pairs=[...found.values()].filter(p=>p.raw&&p.enhanced).sort((a,b)=>b.key.localeCompare(a.key));
+ choice.replaceChildren(...pairs.map(p=>new Option(p.key)));
+ document.querySelector('#status').textContent=pairs.length+' 件の比較可能な録音';
+ for(const el of [choice,...buttons])el.disabled=!pairs.length;
+ loadTrack('raw',true);
+}
+player.volume=.35;
+for(const el of buttons)el.disabled=true;
+document.querySelector('input').onchange=selectFolder;
+choice.onchange=()=>loadTrack(mode,true);
+for(const key of ['raw','enhanced'])document.getElementById(key).onclick=()=>{if(mode!==key)loadTrack(key)};
+document.querySelector('#jump').onclick=()=>{player.currentTime=player.duration>10?10:0;player.play()};
+document.querySelector('#start').onclick=()=>{player.currentTime=0;player.play()};
+</script></html>
