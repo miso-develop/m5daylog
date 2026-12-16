@@ -8,22 +8,31 @@ import os
 import statistics
 import sys
 import time
+import uuid
 import wave
 import winreg
+from datetime import datetime, timezone
 from pathlib import Path
 
 from enhance import generate
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "pc/src"))
+from m5daylog.capacity import CapacityStatus, VerifiedSession, probe_capacity
 from m5daylog.cli import inspect_device
 from m5daylog.db import resolve_db_path
 from m5daylog.release import SyncReleaseCoordinator, UsbSessionIoGate
 from m5daylog.sync import resolve_library_root, sync_device
+from m5daylog.windows_capacity import WindowsCapacityReader
 from m5daylog.windows_release import NativeWin32DeviceApi, WindowsHostReleasePort
 
-LIB = resolve_library_root(os.getenv("M5DAYLOG_LIBRARY_DIR") or ROOT / ".local/recordings")
-DB = resolve_db_path(data_dir=os.getenv("M5DAYLOG_DATA_DIR") or str(ROOT / ".local"))
+LIB = resolve_library_root(
+    os.getenv("M5DAYLOG_LIBRARY_DIR") or ROOT / ".local/recordings"
+)
+DB = resolve_db_path(
+    explicit_db=os.getenv("M5DAYLOG_DB"),
+    data_dir=os.getenv("M5DAYLOG_DATA_DIR") or str(ROOT / ".local"),
+)
 
 
 class PortPending(RuntimeError):
@@ -57,25 +66,37 @@ def matched_port(root):
     return matches[0]
 
 
-def set_clock(root):
-    import uuid
-    from datetime import datetime, timezone
+def command(link, name, **args):
+    request = {"id": str(uuid.uuid4()), "cmd": name, "args": args}
+    link.write((json.dumps(request, separators=(",", ":")) + "\n").encode("ascii"))
+    reply = json.loads(link.read_until(b"\n", 1024))
+    if reply.get("id") != request["id"] or reply.get("ok") is not True:
+        raise RuntimeError(f"{name} not confirmed")
+    return reply["result"]
 
+
+def set_clock(cdc, expected_id):
     import serial
 
-    with serial.Serial(matched_port(root), 115200, timeout=4, write_timeout=2) as link:
-        request = {
-            "id": str(uuid.uuid4()),
-            "cmd": "SET_TIME",
-            "args": {"time": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
-        }
-        link.write((json.dumps(request, separators=(",", ":")) + "\n").encode("ascii"))
-        reply = json.loads(link.read_until(b"\n", 1024))
-        if reply.get("id") != request["id"] or reply.get("ok") is not True:
-            raise RuntimeError(
-                "Clock change not confirmed: " + str(reply.get("error", {}).get("code"))
-            )
-        print("Device clock set:", reply["result"]["time"])
+    with serial.Serial(cdc, 115200, timeout=4, write_timeout=2) as link:
+        if command(link, "GET_INFO")["deviceId"] != expected_id:
+            raise RuntimeError("Device changed")
+        status = command(link, "GET_STATUS")
+        if status["state"] != "USB_SYNC":
+            raise RuntimeError("Device not ready")
+        if isinstance(status.get("batteryMv"), int):
+            print(f"本体の最終測定値 {status['batteryMv']} mV", flush=True)
+        if status["rtcCorrectionPending"]:
+            print("前回の時刻補正が記録待ちのため、今回はスキップします。", flush=True)
+            return
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        result = command(link, "SET_TIME", time=now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        if (
+            datetime.fromisoformat(result["time"]) != now
+            or result["eventPending"] is not True
+        ):
+            raise RuntimeError("Clock change not confirmed")
+        print("本体の時計をPCの時刻に合わせました。", flush=True)
 
 
 def copy_recordings(root):
@@ -91,10 +112,9 @@ def copy_recordings(root):
     manifest = json.loads((root / "M5DAYLOG/manifest.json").read_text(encoding="utf-8"))
     if not manifest["recordings"]:
         raise ValueError("No WAV files")
-    latest = max(manifest["recordings"], key=lambda r: r["startedAt"])
-    folder = LIB.joinpath(*latest["startedAt"][:10].split("-"), "raw")
-    path = next(p for p in folder.glob("*.wav") if p.stem == latest["recordingId"])
-    inspect_audio(path)
+    paths = {p.stem: p for p in LIB.glob("*/*/*/raw/*.wav")}
+    for row in manifest["recordings"]:
+        inspect_audio(paths[row["recordingId"]], row)
     print("WAV検証完了", flush=True)
     return result
 
@@ -112,15 +132,46 @@ def wait_for_port(root):
             time.sleep(1)
 
 
-def release(root):
+def release(root, *, adjust_clock=True):
     contracts = str(ROOT / "contracts")
     port = WindowsHostReleasePort(NativeWin32DeviceApi(), contracts_dir=contracts)
+    gate = UsbSessionIoGate()
+    cdc = wait_for_port(root)
+    with gate.ordinary("msc"):
+        identity = inspect_device(root, contracts_dir=contracts)["deviceId"]
+        target = port.resolve_target(str(root), identity)
+        port.revalidate_target(target, cdc)
+    session = VerifiedSession(target, cdc, uuid.uuid4().hex)
+
+    def sync():
+        result = copy_recordings(root)
+        if result.conflicts:
+            return result
+        capacity = probe_capacity(
+            session,
+            gate=gate,
+            validator=port,
+            reader=WindowsCapacityReader(),
+            durable_sync_complete=lambda: not result.conflicts,
+            current_session_epoch=lambda: session.session_epoch,
+        )
+        if capacity.release_blocked:
+            raise RuntimeError("Device changed during capacity check")
+        if capacity.estimated_seconds is None:
+            print("SDの空き容量を確認できませんでした。")
+        else:
+            print(f"SDの録音可能時間の目安 {capacity.estimated_seconds // 60} 分")
+            if capacity.status == CapacityStatus.ACTION_REQUIRED:
+                print("注意　16時間分の空き容量がありません。")
+        return result
+
     outcome = SyncReleaseCoordinator(port).run(
         mount_root=str(root),
-        cdc_port=wait_for_port(root),
-        device_id=lambda: inspect_device(root, contracts_dir=contracts)["deviceId"],
-        sync=lambda: copy_recordings(root),
-        gate=UsbSessionIoGate(),
+        cdc_port=cdc,
+        device_id=lambda: identity,
+        sync=sync,
+        gate=gate,
+        cdc_mutations=(lambda: set_clock(cdc, identity)) if adjust_clock else None,
     )
     print(outcome.status, outcome.reason, flush=True)
     return 0 if outcome.success else 3
@@ -142,7 +193,7 @@ def devices():
                 continue
 
 
-def inspect_audio(path):
+def inspect_audio(path, row):
     with wave.open(str(path), "rb") as wav:
         if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (
             1,
@@ -151,6 +202,8 @@ def inspect_audio(path):
         ):
             raise ValueError("Unexpected WAV format")
         count = wav.getnframes()
+        if count // 16 != row["durationMs"] or 44 + 2 * count != row["sizeBytes"]:
+            raise ValueError("WAV duration or size mismatch")
         samples = array.array("h", wav.readframes(min(count, 16000 * 15)))
         if not samples or len(samples) != min(count, 16000 * 15):
             raise ValueError("Empty or truncated WAV")
@@ -173,12 +226,18 @@ def run():
     )
     parser.add_argument("--watch", action="store_true")
     parser.add_argument("--release", action="store_true")
+    parser.add_argument(
+        "--no-clock", action="store_true", help="Skip automatic RTC update"
+    )
     args = parser.parse_args()
     if args.set_clock:
-        if args.watch or args.release:
+        if args.watch or args.release or args.no_clock:
             parser.error("--set-clock must be run separately")
         (root,) = devices()
-        set_clock(root)
+        identity = inspect_device(root, contracts_dir=str(ROOT / "contracts"))[
+            "deviceId"
+        ]
+        set_clock(wait_for_port(root), identity)
         return 0
     previous = None
     if args.watch:
@@ -197,12 +256,15 @@ def run():
             time.sleep(2)
             previous = root
             if args.release:
-                code = release(root)
+                code = release(root, adjust_clock=not args.no_clock)
                 if code:
                     print(
                         "停止を確認できません。USBを抜かずにエラーを確認してください。"
                     )
                     return code
+                # Release confirmed disappearance. A new arrival can reuse
+                # the same drive letter while FFmpeg is still working.
+                previous = None
                 print(
                     "取り込み・安全停止完了。USBを抜けます。次の録音はWAKEを押してください。",
                     flush=True,

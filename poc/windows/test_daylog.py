@@ -1,17 +1,86 @@
 import io
+import json
 import sys
 import tempfile
 import wave
 from pathlib import Path
+from unittest import TestCase
 from unittest.mock import patch
 
 import daylog as d
 
 sys.path.insert(0, str(d.ROOT / "pc/tests"))
-from test_sync import write_device
+from test_sync import DEVICE_ID, write_device
+from m5daylog.capacity import FreeSpace64
+from m5daylog.release import EjectTarget
+
+
+class ClockTests(TestCase):
+    def test_intake(self):
+        with (
+            patch.object(d, "NativeWin32DeviceApi"),
+            patch.object(d, "WindowsHostReleasePort") as host,
+            patch.object(d, "wait_for_port", return_value="MOCK_PORT"),
+            patch.object(d, "inspect_device", return_value={"deviceId": DEVICE_ID}),
+            patch.object(d, "copy_recordings") as sync,
+            patch.object(d, "WindowsCapacityReader") as capacity,
+            patch.object(d, "set_clock") as clock,
+            patch("sys.stdout", new_callable=io.StringIO) as output,
+        ):
+            port = host.return_value
+            volume = r"\\?\Volume{00000000-0000-0000-0000-000000000000}" + "\\"
+            port.resolve_target.return_value = EjectTarget(
+                DEVICE_ID, "X:\\", volume, 1, "disk", "parent", "usb"
+            )
+            sync.return_value.conflicts = 1
+            self.assertEqual(d.release("X:\\"), 3)
+            clock.assert_not_called()
+            port.release_storage.assert_not_called()
+            sync.return_value.conflicts = 0
+            capacity.return_value.query.return_value = FreeSpace64(100, 200, 100)
+            self.assertEqual(d.release("X:\\"), 0)
+            capacity.return_value.query.assert_called_once_with(volume)
+            self.assertIn("16時間分", output.getvalue())
+            clock.assert_called_once_with("MOCK_PORT", DEVICE_ID)
+            port.release_storage.assert_called_once()
+            clock.side_effect = TimeoutError()
+            self.assertEqual(d.release("X:\\"), 3)
+            port.release_storage.assert_called_once()
+
+    def test_clock(self):
+        with patch("serial.Serial") as serial:
+            link = serial.return_value.__enter__.return_value
+            commands = []
+
+            def respond(*_):
+                request = json.loads(link.write.call_args.args[0])
+                name = request["cmd"]
+                commands.append(name)
+                if name == "GET_INFO":
+                    result = {"deviceId": DEVICE_ID}
+                elif name == "GET_STATUS":
+                    result = {"state": "USB_SYNC", "rtcCorrectionPending": pending}
+                else:
+                    result = {"time": request["args"]["time"], "eventPending": True}
+                return json.dumps({"id": request["id"], "ok": True, "result": result})
+
+            link.read_until.side_effect = respond
+            pending = False
+            d.set_clock("MOCK_PORT", DEVICE_ID)
+            self.assertEqual(commands, ["GET_INFO", "GET_STATUS", "SET_TIME"])
+            commands.clear()
+            pending = True
+            d.set_clock("MOCK_PORT", DEVICE_ID)
+            self.assertEqual(commands, ["GET_INFO", "GET_STATUS"])
+            commands.clear()
+            with self.assertRaises(RuntimeError):
+                d.set_clock("MOCK_PORT", "different")
+            self.assertEqual(commands, ["GET_INFO"])
 
 
 def main():
+    ClockTests().test_intake()
+    ClockTests().test_clock()
     with tempfile.TemporaryDirectory() as name:
         root = Path(name)
         src = root / "source"
@@ -32,6 +101,26 @@ def main():
                 assert out.getnframes() == 16000
             assert d.generate(d.LIB) == 0
 
+        # The first segment must be checked even if the newest one is valid.
+        manifest = src / "M5DAYLOG/manifest.json"
+        data = json.loads(manifest.read_text())
+        first = data["recordings"][0]
+        second = dict(
+            first,
+            recordingId="33333333-3333-4333-8333-333333333333",
+            filename="recordings/second.wav",
+            startedAt=data["updatedAt"],
+        )
+        (manifest.parent / second["filename"]).write_bytes(buf.getvalue())
+        data["recordings"].append(second)
+        first["durationMs"] = 999
+        manifest.write_text(json.dumps(data))
+        with TestCase().assertRaisesRegex(ValueError, "WAV duration"):
+            d.copy_recordings(src)
+        first["durationMs"] = 1000
+        manifest.write_text(json.dumps(data))
+        assert d.copy_recordings(src).reused == 2
+
         with (
             patch.object(d, "devices", return_value=[src]),
             patch.object(
@@ -51,7 +140,7 @@ def main():
                 raise AssertionError("Disconnected device accepted")
         with (
             patch.object(sys, "argv", ["daylog.py", "--watch", "--release"]),
-            patch.object(d, "devices", side_effect=[[], [src], [src], [], [src]]),
+            patch.object(d, "devices", side_effect=[[], [src], [src]]),
             patch.object(d, "release", side_effect=[0, 3]) as release,
         ):
             assert d.run() == 3 and release.call_count == 2
