@@ -11,6 +11,7 @@
 #include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 #include "recorder_config.h"
 
 #define RECORDER_LED_RMT_RESOLUTION_HZ 10000000u
@@ -185,6 +186,10 @@ esp_err_t recorder_status_led_set_state(recorder_state_t state) {
         case RECORDER_STATE_LOW_BATTERY_STOP:
             err = recorder_status_led_write(24, 8, 0, true);
             break;
+        case RECORDER_STATE_USB_PREPARE:
+        case RECORDER_STATE_USB_SYNC:
+            err = recorder_status_led_write(0, 0, 24, true);
+            break;
         default:
             err = recorder_status_led_write(0, 0, 0, false);
             break;
@@ -196,6 +201,26 @@ esp_err_t recorder_status_led_set_state(recorder_state_t state) {
 out:
     xSemaphoreGive(s_led_lock);
     return err;
+}
+
+// Only the coordinator waits. Terminal indications can preempt the pulse.
+void recorder_status_led_confirm(recorder_state_t expected) {
+    bool show = false;
+    if (s_led_lock != NULL && xSemaphoreTake(s_led_lock, portMAX_DELAY) == pdTRUE) {
+        show = s_led_state == expected &&
+               (expected == RECORDER_STATE_RECORDING || expected == RECORDER_STATE_USB_SYNC);
+        if (show) {
+            (void)recorder_status_led_write(0, 24, 0, true);
+        }
+        xSemaphoreGive(s_led_lock);
+    }
+    vTaskDelay(pdMS_TO_TICKS(2000));
+    if (show && xSemaphoreTake(s_led_lock, portMAX_DELAY) == pdTRUE) {
+        if (s_led_state == expected) {
+            (void)recorder_status_led_write(0, 0, 0, false);
+        }
+        xSemaphoreGive(s_led_lock);
+    }
 }
 
 void recorder_status_led_deinit(void) {

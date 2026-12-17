@@ -3,6 +3,7 @@
 import argparse
 import array
 import ctypes
+import errno
 import json
 import os
 import statistics
@@ -22,7 +23,7 @@ from m5daylog.capacity import CapacityStatus, VerifiedSession, probe_capacity
 from m5daylog.cli import inspect_device
 from m5daylog.db import resolve_db_path
 from m5daylog.release import SyncReleaseCoordinator, UsbSessionIoGate
-from m5daylog.sync import resolve_library_root, sync_device
+from m5daylog.sync import IntegrityError, resolve_library_root, sync_device
 from m5daylog.windows_capacity import WindowsCapacityReader
 from m5daylog.windows_release import NativeWin32DeviceApi, WindowsHostReleasePort
 
@@ -144,7 +145,22 @@ def release(root, *, adjust_clock=True):
     session = VerifiedSession(target, cdc, uuid.uuid4().hex)
 
     def sync():
-        result = copy_recordings(root)
+        try:
+            result = copy_recordings(root)
+        except OSError as exc:
+            transient = (
+                isinstance(exc, TimeoutError)
+                or exc.errno in {errno.EIO, errno.ETIMEDOUT, errno.EAGAIN}
+                or getattr(exc, "winerror", None) in {21, 23, 31, 121, 1117}
+            )
+            if isinstance(exc, IntegrityError) or not transient:
+                raise
+            print("コピー中に入出力エラーが発生しました。2秒後に接続を再確認します。")
+            time.sleep(2)
+            if list(devices()) != [root]:
+                raise
+            port.revalidate_target(target, cdc)
+            result = copy_recordings(root)
         if result.conflicts:
             return result
         capacity = probe_capacity(

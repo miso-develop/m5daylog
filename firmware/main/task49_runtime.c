@@ -333,6 +333,7 @@ static void recorder_handle_usb_release(void) {
         recorder_enter_error(RECORDER_REASON_USB);
         return;
     }
+    recorder_status_led_confirm(RECORDER_STATE_USB_SYNC);
 
     // Armed intent is already durable before power shutdown. With USB still
     // present deep sleep is a functional shutdown; after cable removal HOLD=0
@@ -458,7 +459,8 @@ void app_main(void) {
     }
 
     // PoC: retain a short test recording even when booting with USB attached.
-    vTaskDelay(pdMS_TO_TICKS(12000));
+    recorder_status_led_confirm(RECORDER_STATE_RECORDING);
+    vTaskDelay(pdMS_TO_TICKS(10000));
 
     // On a normal boot, load durable pending state only after the recorder has
     // reached its known-good RECORDING baseline. rtc_correction_init() treats

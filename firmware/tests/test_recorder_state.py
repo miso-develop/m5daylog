@@ -123,7 +123,16 @@ def test_status_led_is_dark_normally_and_distinguishes_terminal_states():
     assert "#define RECORDER_STATUS_LED_POWER_PIN 38" in cfg
     assert "RECORDER_STATE_ERROR" in src
     assert "RECORDER_STATE_LOW_BATTERY_STOP" in src
-    # ERROR red, low-battery amber, all normal states off.
+    assert "recorder_status_led_write(0, 24, 0, true)" in src
+    assert "recorder_status_led_write(0, 0, 24, true)" in src
+    confirm = src.split("void recorder_status_led_confirm", 1)[1]
+    before, after = confirm.split("vTaskDelay(pdMS_TO_TICKS(2000))")
+    assert "s_led_state == expected" in before and "s_led_state == expected" in after
+    assert "xSemaphoreGive(s_led_lock)" in before
+    runtime = (MAIN.parent / "task49_runtime.c").read_text(encoding="utf-8")
+    pulse = runtime.index("recorder_status_led_confirm(RECORDER_STATE_USB_SYNC)")
+    assert runtime.index("usb_msc_ownership_complete_release_quiesce()") < pulse
+    assert pulse < runtime.index("recorder_power_shutdown()")
     assert "recorder_status_led_write(32, 0, 0, true)" in src
     assert "recorder_status_led_write(24, 8, 0, true)" in src
     assert "recorder_status_led_write(0, 0, 0, false)" in src

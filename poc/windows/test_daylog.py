@@ -46,6 +46,35 @@ class ClockTests(TestCase):
             clock.side_effect = TimeoutError()
             self.assertEqual(d.release("X:\\"), 3)
             port.release_storage.assert_called_once()
+            clock.side_effect = None
+            root = "X:\\"
+            failure = OSError(d.errno.EIO, "test")
+            with (
+                patch.object(d, "devices", return_value=[root]) as devices,
+                patch.object(d.time, "sleep"),
+            ):
+                sync.side_effect = [failure, sync.return_value]
+                port.release_storage.reset_mock()
+                clock.reset_mock()
+                self.assertEqual(d.release(root), 0)
+                port.release_storage.assert_called_once()
+                clock.assert_called_once()
+                for error, count in (
+                    (failure, 2),
+                    (d.IntegrityError(d.errno.EIO, "test"), 1),
+                    (OSError(d.errno.ENOSPC, "test"), 1),
+                ):
+                    sync.reset_mock()
+                    sync.side_effect = error
+                    self.assertEqual(d.release(root), 3)
+                    self.assertEqual(sync.call_count, count)
+                devices.return_value = ["Y:\\"]
+                sync.reset_mock()
+                sync.side_effect = failure
+                self.assertEqual(d.release(root), 3)
+                sync.assert_called_once()
+                port.release_storage.assert_called_once()
+                clock.assert_called_once()
 
     def test_clock(self):
         with patch("serial.Serial") as serial:
