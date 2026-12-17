@@ -6,8 +6,7 @@
 // `HHMMSS_<recordingId>.wav.part`; rotation/finalize renames it to `.wav`
 // (Task #45, not here). This module writes the `.wav.part` side only: a
 // standard 44-byte PCM header at open (sizes zeroed), the PCM payload
-// appended as capture proceeds, and header patch-up on flush/close so the
-// file is decodeable by any standard WAV decoder after every flush.
+// appended as capture proceeds, and header patch-up on close or recovery.
 // Only the `.wav.part` suffix is accepted at open, never a bare `.part`.
 // Power-loss recovery is Task #46 and lives outside this module.
 //
@@ -54,9 +53,8 @@ bool wav_part_open(wav_part_t *part, const char *path,
 // payload counter. Returns false on write failure or when not open.
 bool wav_part_write(wav_part_t *part, const uint8_t *pcm, size_t len);
 
-// Patch ChunkSize/Subchunk2Size in place from the payload counter and
-// flush to durable storage, WITHOUT closing: keeps the `.part` decodeable
-// mid-recording. On ESP-IDF the flush is followed by fsync(fileno()) so
+// Flush the payload without seeking. The temporary header retains its
+// placeholder sizes. On ESP-IDF the flush is followed by fsync(fileno()) so
 // the FatFs f_sync path reaches the media; any fflush/sync failure
 // returns false (fail-loud) without changing the `.wav.part` format.
 bool wav_part_flush(wav_part_t *part);

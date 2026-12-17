@@ -401,6 +401,8 @@ int main(int argc, char **argv) {
             slot[0] = (uint8_t)i;
             if (!sd_pcm_sink_write_chunk(&s_sink, slot, sizeof(slot), NULL)) return 90;
             sha256_update(&s_rotation_hash, slot, sizeof(slot));
+            if ((i + 1u) % RECORDER_FLUSH_EVERY_CHUNKS == 0u &&
+                !sd_pcm_sink_flush(&s_sink)) return 92;
         }
         if (!wav_rotation_finalize_once(&s_seg_state, &s_sink)) return 91;
         sha256_final(&s_rotation_hash, digest);

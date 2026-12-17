@@ -42,7 +42,7 @@ bool sd_pcm_sink_open(sd_pcm_sink_t *sink, const char *path);
 bool sd_pcm_sink_write_chunk(sd_pcm_sink_t *sink, const uint8_t *data,
                              size_t len, uint32_t *out_latency_us);
 
-// Patch header sizes mid-recording so the `.part` stays decodeable.
+// Sync PCM without leaving the append position. Close patches the header.
 bool sd_pcm_sink_flush(sd_pcm_sink_t *sink);
 
 // Patch header sizes and close. Safe on non-open handles (no-op true).

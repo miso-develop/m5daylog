@@ -82,7 +82,7 @@ serial output observable.
 Task #44 (IM-007) adds `components/recorder/` (PDM→DMA→SD PCM capture:
 16kHz/16bit/mono, 32KB × 2 ping-pong buffer with overrun/drop counters,
 M5Capsule v1.1 bring-up with PDM CLK40/DAT41 and SD SPI mount at `/sdcard`,
-`.wav.part` continuous write with flush-patched headers, fail-loud mic/SD
+`.wav.part` sequential writes with durable checkpoints and header sizing on close or recovery, fail-loud mic/SD
 errors) wired into `main/` as capture + writer FreeRTOS tasks, plus
 stdlib-only host contract tests in `firmware/tests/`
 (`python3 -m pytest firmware/tests -v`).

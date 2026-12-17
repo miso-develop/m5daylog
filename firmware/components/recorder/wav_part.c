@@ -86,7 +86,6 @@ static bool wav_part_sync_media(FILE *fp) {
 
 static bool wav_part_rewrite_header(wav_part_t *part) {
     uint8_t header[RECORDER_WAV_HEADER_SIZE];
-    long tail;
 
     wav_part_build_header(header, part->pcm_bytes, part->sample_rate_hz,
                           part->channels, part->bits_per_sample);
@@ -96,15 +95,7 @@ static bool wav_part_rewrite_header(wav_part_t *part) {
     if (fwrite(header, 1, sizeof(header), part->fp) != sizeof(header)) {
         return false;
     }
-    if (!wav_part_sync_media(part->fp)) {
-        return false;
-    }
-    // Return to the append position so the next write continues the payload.
-    tail = (long)(RECORDER_WAV_HEADER_SIZE + part->pcm_bytes);
-    if (fseek(part->fp, tail, SEEK_SET) != 0) {
-        return false;
-    }
-    return true;
+    return wav_part_sync_media(part->fp);
 }
 
 bool wav_part_open(wav_part_t *part, const char *path,
@@ -176,7 +167,10 @@ bool wav_part_flush(wav_part_t *part) {
     if (part == NULL || !part->open || part->fp == NULL) {
         return false;
     }
-    return wav_part_rewrite_header(part);
+    // Keep the append cursor in place. Seeking back through a growing FAT
+    // chain at every checkpoint can stall the writer. Recovery derives
+    // the payload length from the file size if close never runs.
+    return wav_part_sync_media(part->fp);
 }
 
 bool wav_part_close(wav_part_t *part) {
