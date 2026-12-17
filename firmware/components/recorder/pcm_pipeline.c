@@ -1,4 +1,4 @@
-// Portable ping-pong double buffer — Task #44.
+// Portable PCM ring — Task #44.
 //
 // Depends only on recorder_config.h / pcm_pipeline.h (no ESP-IDF), so host
 // contract tests compile this file directly.
@@ -10,12 +10,13 @@ void pcm_pipeline_init(pcm_pipeline_t *pipeline, uint8_t *backing0,
     if (pipeline == NULL) {
         return;
     }
-    pipeline->slot[0] = backing0;
-    pipeline->slot[1] = backing1;
-    pipeline->fill[0] = 0;
-    pipeline->fill[1] = 0;
-    pipeline->full[0] = false;
-    pipeline->full[1] = false;
+    const unsigned per_bank = RECORDER_BUFFER_BYTES / RECORDER_CHUNK_BYTES;
+    for (unsigned i = 0; i < RECORDER_CHUNK_COUNT; ++i) {
+        uint8_t *bank = i < per_bank ? backing0 : backing1;
+        pipeline->slot[i] = bank ? bank + (i % per_bank) * RECORDER_CHUNK_BYTES : NULL;
+        pipeline->fill[i] = 0;
+        pipeline->full[i] = false;
+    }
     pipeline->read_index = 0;
     pipeline->write_index = 0;
     pipeline->counters.samples_captured = 0;
@@ -36,7 +37,7 @@ size_t pcm_pipeline_produce(pcm_pipeline_t *pipeline, const uint8_t *data,
     if (pipeline == NULL || data == NULL || len == 0) {
         return 0;
     }
-    if (pipeline->slot[0] == NULL || pipeline->slot[1] == NULL) {
+    if (pipeline->slot[0] == NULL || pipeline->slot[RECORDER_CHUNK_COUNT - 1u] == NULL) {
         return len;
     }
 
@@ -46,11 +47,11 @@ size_t pcm_pipeline_produce(pcm_pipeline_t *pipeline, const uint8_t *data,
     size_t offset = 0;
 
     while (offset < usable) {
-        // Both slots full: nothing can be staged — drop the remainder and
+        // Ring full: nothing can be staged — drop the remainder and
         // count it as SOFTWARE buffer loss only (fail-loud, never silent
         // overwrite). Driver dma_* counters are reserved for on_recv_q_ovf
         // evidence; never double count here.
-        if (pipeline->full[0] && pipeline->full[1]) {
+        if (pipeline->full[pipeline->write_index]) {
             size_t rest = usable - offset;
             pipeline->counters.buffer_overflow++;
             pipeline->counters.buffer_drop_bytes += (uint32_t)rest;
@@ -59,14 +60,8 @@ size_t pcm_pipeline_produce(pcm_pipeline_t *pipeline, const uint8_t *data,
             return len - offset;
         }
 
-        // Advance past a full active slot (the other one must be free here
-        // because the both-full case returned above).
-        if (pipeline->full[pipeline->write_index]) {
-            pipeline->write_index = (unsigned)(1u - pipeline->write_index);
-        }
-
         unsigned w = pipeline->write_index;
-        size_t room = RECORDER_BUFFER_BYTES - pipeline->fill[w];
+        size_t room = RECORDER_CHUNK_BYTES - pipeline->fill[w];
         size_t rest = usable - offset;
         size_t take = rest < room ? rest : room;
 
@@ -78,9 +73,9 @@ size_t pcm_pipeline_produce(pcm_pipeline_t *pipeline, const uint8_t *data,
         pipeline->counters.samples_captured +=
             (uint32_t)(take / RECORDER_BYTES_PER_SAMPLE);
 
-        if (pipeline->fill[w] == RECORDER_BUFFER_BYTES) {
+        if (pipeline->fill[w] == RECORDER_CHUNK_BYTES) {
             pipeline->full[w] = true;
-            pipeline->write_index = (unsigned)(1u - w);
+            pipeline->write_index = (w + 1u) % RECORDER_CHUNK_COUNT;
         }
     }
 
@@ -96,9 +91,9 @@ size_t pcm_pipeline_seal_partial(pcm_pipeline_t *pipeline) {
     }
     // Only the terminal consumer calls this, after CAPTURE_DONE. A slot
     // becomes visible to peek/release without discarding valid short PCM.
-    for (i = 0; i < RECORDER_BUFFER_SLOTS; ++i) {
+    for (i = 0; i < RECORDER_CHUNK_COUNT; ++i) {
         if (!pipeline->full[i] && pipeline->fill[i] != 0 &&
-            pipeline->fill[i] < RECORDER_BUFFER_BYTES &&
+            pipeline->fill[i] < RECORDER_CHUNK_BYTES &&
             (pipeline->fill[i] % RECORDER_BYTES_PER_SAMPLE) == 0) {
             pipeline->full[i] = true;
             sealed += pipeline->fill[i];
@@ -111,7 +106,7 @@ bool pcm_pipeline_has_full(const pcm_pipeline_t *pipeline) {
     if (pipeline == NULL) {
         return false;
     }
-    return pipeline->full[0] || pipeline->full[1];
+    return pipeline->full[pipeline->read_index];
 }
 
 const uint8_t *pcm_pipeline_peek_full(const pcm_pipeline_t *pipeline,
@@ -121,10 +116,7 @@ const uint8_t *pcm_pipeline_peek_full(const pcm_pipeline_t *pipeline,
     }
     unsigned index = pipeline->read_index;
     if (!pipeline->full[index]) {
-        index = (unsigned)(1u - index);
-        if (!pipeline->full[index]) {
-            return NULL;
-        }
+        return NULL;
     }
     if (out_len != NULL) {
         *out_len = pipeline->fill[index];
@@ -138,14 +130,11 @@ void pcm_pipeline_release_full(pcm_pipeline_t *pipeline) {
     }
     unsigned index = pipeline->read_index;
     if (!pipeline->full[index]) {
-        index = (unsigned)(1u - index);
-        if (!pipeline->full[index]) {
-            return;
-        }
+        return;
     }
     pipeline->full[index] = false;
     pipeline->fill[index] = 0;
-    pipeline->read_index = (unsigned)(1u - index);
+    pipeline->read_index = (index + 1u) % RECORDER_CHUNK_COUNT;
     pipeline->counters.chunks_written++;
 }
 

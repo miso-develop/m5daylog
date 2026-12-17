@@ -112,7 +112,7 @@ __ROTATION_HASH__
 #define REC_BIT_CAPTURE_DONE (1u << 5)
 #define REC_BIT_BATTERY_DONE (1u << 6)
 #define REC_TASK_DONE_MASK (REC_BIT_WRITER_FINALIZED | REC_BIT_CAPTURE_DONE | REC_BIT_BATTERY_DONE)
-#define RECORDER_FLUSH_EVERY_CHUNKS 4u
+#define RECORDER_FLUSH_EVERY_CHUNKS (131072u / RECORDER_CHUNK_BYTES)
 #define RECORDER_REASON_INTERNAL 1
 #define RECORDER_REASON_SD_WRITE 2
 #define RECORDER_REASON_SD_FLUSH 3
@@ -394,7 +394,7 @@ int main(int argc, char **argv) {
     wav_rotation_state_init(&s_seg_state, argv[1], wav_path);
     rotation_hash_begin();
     if (!strcmp(scenario, "rotation_hash")) {
-        uint8_t slot[RECORDER_BUFFER_BYTES] = {0};
+        uint8_t slot[RECORDER_CHUNK_BYTES] = {0};
         uint8_t digest[32];
         char hex[65];
         for (unsigned i = 0; i < ROTATED_PCM_BYTES / sizeof(slot); ++i) {

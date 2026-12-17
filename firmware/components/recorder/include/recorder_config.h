@@ -29,6 +29,10 @@ extern "C" {
 // --- Double buffer (Spec #36 initial value) -----------------------------
 #define RECORDER_BUFFER_BYTES 32768u
 #define RECORDER_BUFFER_SLOTS 2u
+// Eight FIFO chunks share the original two DRAM banks.
+#define RECORDER_CHUNK_BYTES 8192u
+#define RECORDER_CHUNK_COUNT (RECORDER_BUFFER_SLOTS * RECORDER_BUFFER_BYTES / RECORDER_CHUNK_BYTES)
+_Static_assert(RECORDER_BUFFER_BYTES % RECORDER_CHUNK_BYTES == 0, "unaligned PCM bank");
 
 // --- WAV framing ----------------------------------------------------------
 #define RECORDER_WAV_HEADER_SIZE 44u
@@ -54,7 +58,7 @@ extern "C" {
 #define RECORDER_DATE_STR_LEN 11u  // "YYYY-MM-DD" + NUL
 #define RECORDER_TIME_STR_LEN 7u   // "HHMMSS" + NUL
 
-// One full 32KB slot at 16kHz/16bit/mono holds exactly:
+// One full 32KB bank at 16kHz/16bit/mono holds exactly:
 //   32768 bytes / 2 bytes/sample = 16384 samples = 1.024 s of audio.
 #define RECORDER_SAMPLES_PER_SLOT \
     (RECORDER_BUFFER_BYTES / RECORDER_BYTES_PER_SAMPLE)

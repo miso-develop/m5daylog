@@ -104,8 +104,8 @@ static sd_pcm_sink_t s_sink;
 // A normal rotation ends on the first complete PCM slot at or beyond
 // 30 minutes. Hash the final header and each slot before releasing it.
 #define ROTATED_PCM_BYTES \
-    (((RECORDER_ROTATION_PAYLOAD_BYTES + RECORDER_BUFFER_BYTES - 1u) / \
-      RECORDER_BUFFER_BYTES) * RECORDER_BUFFER_BYTES)
+    (((RECORDER_ROTATION_PAYLOAD_BYTES + RECORDER_CHUNK_BYTES - 1u) / \
+      RECORDER_CHUNK_BYTES) * RECORDER_CHUNK_BYTES)
 static sha256_ctx_t s_rotation_hash;
 
 static void rotation_hash_begin(void) {
@@ -130,9 +130,8 @@ static int s_last_battery_mv = 0;
 // Task #49's deletion wrapper announces capture quiescence after I2S teardown.
 #define REC_BIT_CAPTURE_DONE (1u << 5)
 
-// Flush the `.wav.part` header every N drained slots so the in-progress
-// file stays decodeable (about every 4s of audio at 32KB/s).
-#define RECORDER_FLUSH_EVERY_CHUNKS 4u
+// Sync 128 KiB of PCM per checkpoint. Close or recovery patches the header.
+#define RECORDER_FLUSH_EVERY_CHUNKS (131072u / RECORDER_CHUNK_BYTES)
 
 // Writer stack budget (Task #45 hardware-gate fix for the boot-without-SD
 // stack overflow + reboot loop). Path buffers remain writer-owned static
@@ -1351,10 +1350,14 @@ static void recorder_writer_task(void *arg) {
         // Unpersisted staged bytes are explicitly reported, never silently
         // attributed to a healthy WAV or replayed after an uncertain fwrite.
         if (xSemaphoreTake(s_rec_lock, portMAX_DELAY) == pdTRUE) {
+            unsigned staged = 0;
+            for (unsigned i = 0; i < RECORDER_CHUNK_COUNT; ++i) {
+                staged += (unsigned)s_pipeline.fill[i];
+            }
             ESP_LOGE(TAG,
                      "stage: record, result: terminal-abort, staged_pcm_bytes: %u,"
                      " admitted_samples: %" PRIu32 ", sink_reported_pcm_bytes: %" PRIu32,
-                     (unsigned)(s_pipeline.fill[0] + s_pipeline.fill[1]),
+                     staged,
                      s_pipeline.counters.samples_captured,
                      s_sink.wav.pcm_bytes);
             xSemaphoreGive(s_rec_lock);

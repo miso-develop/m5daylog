@@ -1,4 +1,4 @@
-"""Task #44 host contract tests: ping-pong double buffer + counters.
+"""Task #44 host contract tests: PCM ring + counters.
 
 Stdlib only. Locks the 32KB x 2 constants from recorder_config.h and the
 produce/consume/overflow rules implemented by pcm_pipeline.c, using a
@@ -13,17 +13,17 @@ CFG = REPO / "firmware/components/recorder/include/recorder_config.h"
 PIPE_H = REPO / "firmware/components/recorder/include/pcm_pipeline.h"
 PIPE_C = REPO / "firmware/components/recorder/pcm_pipeline.c"
 
-BUFFER_BYTES = 32768
-SLOTS = 2
+BUFFER_BYTES = 8192
+SLOTS = 8
 
 
 class Model:
     """Faithful Python model of pcm_pipeline.c produce/consume rules."""
 
     def __init__(self):
-        self.slot = [bytearray(BUFFER_BYTES), bytearray(BUFFER_BYTES)]
-        self.fill = [0, 0]
-        self.full = [False, False]
+        self.slot = [bytearray(BUFFER_BYTES) for _ in range(SLOTS)]
+        self.fill = [0] * SLOTS
+        self.full = [False] * SLOTS
         self.read = 0
         self.write = 0
         self.captured = 0
@@ -40,14 +40,12 @@ class Model:
         usable = data[: len(data) - (len(data) % 2)]
         off = 0
         while off < len(usable):
-            if self.full[0] and self.full[1]:
+            if self.full[self.write]:
                 rest = len(usable) - off
                 self.overflow += 1
                 self.buf_drop_bytes += rest
                 self.buf_drop_samples += rest // 2
                 return len(data) - off
-            if self.full[self.write]:
-                self.write = 1 - self.write
             w = self.write
             room = BUFFER_BYTES - self.fill[w]
             take = min(room, len(usable) - off)
@@ -59,21 +57,19 @@ class Model:
             self.captured += take // 2
             if self.fill[w] == BUFFER_BYTES:
                 self.full[w] = True
-                self.write = 1 - w
+                self.write = (w + 1) % SLOTS
         return len(data) - off
 
     def has_full(self):
-        return self.full[0] or self.full[1]
+        return self.full[self.read]
 
     def release_full(self):
         idx = self.read
         if not self.full[idx]:
-            idx = 1 - idx
-            if not self.full[idx]:
-                return False
+            return False
         self.full[idx] = False
         self.fill[idx] = 0
-        self.read = 1 - idx
+        self.read = (idx + 1) % SLOTS
         self.written += 1
         return True
 
@@ -98,6 +94,7 @@ def test_config_constants():
     assert "#define RECORDER_BITS_PER_SAMPLE 16u" in src
     assert "#define RECORDER_BUFFER_BYTES 32768u" in src
     assert "#define RECORDER_BUFFER_SLOTS 2u" in src
+    assert "#define RECORDER_CHUNK_BYTES 8192u" in src
     assert '#define RECORDER_PART_SUFFIX ".wav.part"' in src
     assert "#define RECORDER_WAV_HEADER_SIZE 44u" in src
 
@@ -107,12 +104,12 @@ def test_one_hour_needs_no_drop_math():
     one_hour_bytes = 16000 * 2 * 3600
     assert one_hour_bytes == 115200000
     assert one_hour_bytes // 2 == 57600000
-    # The stream does NOT end on a buffer boundary: 3515 complete 32KB
-    # buffers plus a final 20480-byte partial buffer. The partial tail is
+    # The stream does NOT end on a buffer boundary: 14062 complete 8KB
+    # buffers plus a final 4096-byte partial buffer. The partial tail is
     # normal and must not be classified as drop or overflow.
     full, tail = divmod(one_hour_bytes, BUFFER_BYTES)
-    assert (full, tail) == (3515, 20480)
-    assert tail // 2 == 10240  # sample-aligned tail, whole samples only
+    assert (full, tail) == (14062, 4096)
+    assert tail // 2 == 2048  # sample-aligned tail, whole samples only
 
 
 def test_model_one_hour_stream_ends_with_partial_not_drop():
@@ -133,30 +130,30 @@ def test_model_one_hour_stream_ends_with_partial_not_drop():
     assert m.buf_drop_bytes == 0 and m.buf_drop_samples == 0
     assert m.dma_drop_bytes == 0 and m.dma_drop_samples == 0
     assert m.overrun_events == 0
-    assert m.written == 3515
+    assert m.written == 14062
     # Final partial buffer waits in the active slot: not full, not dropped.
     assert not m.has_full()
-    assert m.fill[m.write] == 20480
+    assert m.fill[m.write] == 4096
 
 
 def test_model_continuous_capture_no_drop():
     m = Model()
     chunk = bytes(4096)  # device scratch size in main.c
-    for _ in range(8):  # exactly one 32KB slot
+    for _ in range(2):  # exactly one 8KB slot
         assert m.produce(chunk) == 0
     assert m.has_full()
     assert m.overflow == 0 and m.buf_drop_bytes == 0
     assert m.dma_drop_bytes == 0 and m.overrun_events == 0
-    assert m.captured == BUFFER_BYTES // 2 == 16384
+    assert m.captured == BUFFER_BYTES // 2 == 4096
     assert m.release_full() is True
     assert m.written == 1 and not m.has_full()
 
 
 def test_model_overflow_counts_not_silently_overwrites():
     m = Model()
-    assert m.produce(bytes(BUFFER_BYTES)) == 0
-    assert m.produce(bytes(BUFFER_BYTES)) == 0
-    assert m.full == [True, True]
+    for _ in range(SLOTS):
+        assert m.produce(bytes(BUFFER_BYTES)) == 0
+    assert m.full == [True] * SLOTS
     dropped = m.produce(bytes(1024))
     assert dropped == 1024
     assert m.overflow == 1

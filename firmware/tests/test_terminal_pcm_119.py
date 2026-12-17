@@ -67,14 +67,18 @@ int main(int argc, char **argv) {
             block[i] = (uint8_t)((offset + i) % 251u);
         if (pcm_pipeline_produce(&p, block, n) != 0) return 4;
         offset += n;
-        if ((rc = drain_ready(&p, &sink, &persisted)) != 0) return rc;
+        // Let seven chunks accumulate before servicing the writer, then
+        // repeat across the circular buffer boundary. Final drain below
+        // must also preserve any queued whole chunks before a short tail.
+        if (offset % (7 * RECORDER_CHUNK_BYTES) == 0 &&
+            (rc = drain_ready(&p, &sink, &persisted)) != 0) return rc;
     }
 
     // Production terminal operation: capture is already quiescent before
     // seal; previously these valid bytes were invisible to peek_full().
     {
         size_t tail = pcm_pipeline_seal_partial(&p);
-        if (tail != size % RECORDER_BUFFER_BYTES) return 5;
+        if (tail != size % RECORDER_CHUNK_BYTES) return 5;
         if (pcm_pipeline_seal_partial(&p) != 0) return 6;
         if ((rc = drain_ready(&p, &sink, &persisted)) != 0) return rc;
     }
