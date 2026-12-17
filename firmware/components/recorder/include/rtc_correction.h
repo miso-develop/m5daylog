@@ -33,6 +33,10 @@ typedef enum {
     RTC_CORRECTION_INTERNAL_ERROR,
 } rtc_correction_result_t;
 
+// Normal boot only, before starting tasks. Read the hardware clock without
+// changing pending corrections or writing the clock chip.
+void rtc_restore_before_tasks(void);
+
 // Initialize/refresh only the durable pending-NVS state. This intentionally
 // performs no BM8563/I2C access so recorder -> TinyUSB publication remains
 // independent of live RTC transport readiness.

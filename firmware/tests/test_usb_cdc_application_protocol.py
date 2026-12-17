@@ -151,6 +151,10 @@ def test_boot_gate_has_no_rtc_transport_side_effects() -> None:
     ) in app
 
     recording_wait = app.index("recorder_wait_initial_recording()")
+    restore = app.index("rtc_restore_before_tasks();")
+    assert app.index("if (action == SHUTDOWN_ARMED_BOOT_STAY_SHUTDOWN)") < restore
+    assert restore < app.index("xTaskCreate(recorder_base_task")
+    assert "if (action == SHUTDOWN_ARMED_BOOT_NORMAL) {" in app[:restore]
     normal_rtc_init = app.index(
         "if (action == SHUTDOWN_ARMED_BOOT_NORMAL &&\n"
         "        rtc_correction_init() != ESP_OK)"

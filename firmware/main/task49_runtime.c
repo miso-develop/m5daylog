@@ -430,10 +430,11 @@ void app_main(void) {
         &s_wake_recovery,
         action == SHUTDOWN_ARMED_BOOT_MANUAL_RESUME);
 
-    // Manual-WAKE recovery needs the durable RTC pending record before
-    // main.c reaches the Device-owned manifest/recovery seam. Normal boot does
-    // not: keep #87's proven recorder startup path free of RTC/I2C bring-up and
-    // initialize the application protocol only after recording is established.
+    // After a reset the system clock may start at the epoch. Restore it
+    // before naming files. Manual WAKE restores it at the recovery seam.
+    if (action == SHUTDOWN_ARMED_BOOT_NORMAL) {
+        rtc_restore_before_tasks();
+    }
     if (action == SHUTDOWN_ARMED_BOOT_MANUAL_RESUME &&
         rtc_correction_init() != ESP_OK) {
         ESP_LOGE(TAG,

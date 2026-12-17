@@ -415,6 +415,7 @@ static bool rtc_make_correction_id(char out[RECORDER_UUID_STR_LEN]) {
     return device_identity_format_uuid_v4(bytes, out);
 }
 
+// Called before any recorder task exists or under the RTC lock.
 static void rtc_sync_system_clock_best_effort_locked(void) {
     time_t rtc_epoch;
 
@@ -429,6 +430,12 @@ static void rtc_sync_system_clock_best_effort_locked(void) {
     // allowed to weaken durable pending-event recovery; SET_TIME will still
     // fail closed if the surviving transport cannot be used.
     (void)rtc_hw_deinit();
+}
+
+void rtc_restore_before_tasks(void) {
+    if (s_rtc_lock == NULL) {
+        rtc_sync_system_clock_best_effort_locked();
+    }
 }
 
 static void rtc_format_epoch(time_t epoch,
@@ -656,6 +663,8 @@ esp_err_t rtc_correction_flush_pending_event(const char *events_path) {
 }
 
 #else  // !ESP_PLATFORM
+
+void rtc_restore_before_tasks(void) {}
 
 esp_err_t rtc_correction_init(void) {
     return ESP_ERR_NOT_SUPPORTED;
