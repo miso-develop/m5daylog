@@ -5,6 +5,7 @@ Unlike tests which construct recorder_terminal_gate_t directly, this test
 compiles the real C statements extracted from main.c and task49_runtime.c.
 No ESP32, NVS, media, or physical USB operation is performed.
 """
+import hashlib
 from pathlib import Path
 import re
 import shutil
@@ -92,6 +93,8 @@ HARNESS = r"""
 #include <unistd.h>
 #include "recorder_terminal_gate.h"
 #include "wav_rotation.h"
+#include "sha256.h"
+__ROTATION_HASH__
 
 #define ESP_OK 0
 #define ESP_FAIL (-1)
@@ -211,7 +214,9 @@ static void recorder_set_events_ready(bool ready) { (void)ready; }
 static void recorder_log_writer_stack_hw(const char *reason) { (void)reason; }
 static void recorder_log_diagnostics(void) {}
 static bool recorder_manifest_record_wav(const char *path, const char *id,
-                                         const char *started, const char *kind) {
+                                         const char *started, const char *kind,
+                                         bool full_rotation) {
+    if (full_rotation) return false;
     (void)path; (void)id; (void)started;
     if (strcmp(kind, DEVICE_MANIFEST_STATE_FINALIZED)) return false;
     manifest_writes++; return true;
@@ -387,6 +392,22 @@ int main(int argc, char **argv) {
     memset(&s_sink, 0, sizeof(s_sink));
     if (!sd_pcm_sink_open(&s_sink, argv[1])) return 12;
     wav_rotation_state_init(&s_seg_state, argv[1], wav_path);
+    rotation_hash_begin();
+    if (!strcmp(scenario, "rotation_hash")) {
+        uint8_t slot[RECORDER_BUFFER_BYTES] = {0};
+        uint8_t digest[32];
+        char hex[65];
+        for (unsigned i = 0; i < ROTATED_PCM_BYTES / sizeof(slot); ++i) {
+            slot[0] = (uint8_t)i;
+            if (!sd_pcm_sink_write_chunk(&s_sink, slot, sizeof(slot), NULL)) return 90;
+            sha256_update(&s_rotation_hash, slot, sizeof(slot));
+        }
+        if (!wav_rotation_finalize_once(&s_seg_state, &s_sink)) return 91;
+        sha256_final(&s_rotation_hash, digest);
+        sha256_to_hex(digest, hex);
+        puts(hex);
+        return 0;
+    }
     strcpy(s_seg_wav, wav_path);
     events |= REC_BIT_RECORDING_READY;
     stopped = false;
@@ -497,7 +518,10 @@ def coordinator_native(tmp_path_factory):
     # All pieces below are copied directly from the actual revision under
     # test. If the production control flow changes, its exact C changes here.
     usb_body = usb[usb.index("{") + 1:usb.rindex("}")]
-    harness = (HARNESS.replace("__CAPTURE__", capture)
+    main = MAIN.read_text(encoding="utf-8")
+    rotation = main[main.index("#define ROTATED_PCM_BYTES"):main.index("\n}", main.index("static void rotation_hash_begin")) + 2]
+    harness = (HARNESS.replace("__ROTATION_HASH__", rotation)
+                     .replace("__CAPTURE__", capture)
                      .replace("__RUNNING__", running)
                      .replace("__TEARDOWN__", teardown)
                      .replace("__MIC_INIT__", mic_init)
@@ -514,12 +538,22 @@ def coordinator_native(tmp_path_factory):
         "-Wno-unused-variable", "-Wno-unused-function",
         "-I", str(REC / "include"),
         str(REC / "pcm_pipeline.c"), str(REC / "sd_pcm_sink.c"),
-        str(REC / "wav_part.c"), str(REC / "wav_rotation.c"),
+        str(REC / "wav_part.c"), str(REC / "wav_rotation.c"), str(REC / "sha256.c"),
         str(source), "-o", str(binary),
     ]
     result = subprocess.run(cmd, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
     return binary
+
+
+def test_rotation_hash_matches_final_wav(coordinator_native, tmp_path):
+    wav = tmp_path / "rotation.wav"
+    actual = subprocess.check_output(
+        [coordinator_native, str(wav) + ".part", "rotation_hash"], text=True
+    ).strip()
+    assert wav.stat().st_size == 44 + 57606144
+    with wav.open("rb") as stream:
+        assert hashlib.file_digest(stream, "sha256").hexdigest() == actual
 
 
 @pytest.mark.parametrize("scenario,expected_bytes", [

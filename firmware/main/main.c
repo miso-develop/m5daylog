@@ -33,6 +33,7 @@
 #include "recorder_status_led.h"
 #include "sd_mount.h"
 #include "sd_pcm_sink.h"
+#include "sha256.h"
 #include "wav_recovery.h"
 #include "wav_rotation.h"
 
@@ -99,6 +100,21 @@ static uint8_t s_dma_scratch[4096];
 
 static pcm_pipeline_t s_pipeline;
 static sd_pcm_sink_t s_sink;
+
+// A normal rotation ends on the first complete PCM slot at or beyond
+// 30 minutes. Hash the final header and each slot before releasing it.
+#define ROTATED_PCM_BYTES \
+    (((RECORDER_ROTATION_PAYLOAD_BYTES + RECORDER_BUFFER_BYTES - 1u) / \
+      RECORDER_BUFFER_BYTES) * RECORDER_BUFFER_BYTES)
+static sha256_ctx_t s_rotation_hash;
+
+static void rotation_hash_begin(void) {
+    uint8_t header[RECORDER_WAV_HEADER_SIZE];
+    wav_part_build_header(header, ROTATED_PCM_BYTES, RECORDER_SAMPLE_RATE_HZ,
+                          RECORDER_CHANNELS, RECORDER_BITS_PER_SAMPLE);
+    sha256_init(&s_rotation_hash);
+    sha256_update(&s_rotation_hash, header, sizeof(header));
+}
 static SemaphoreHandle_t s_rec_lock = NULL;
 static SemaphoreHandle_t s_state_lock = NULL;
 static EventGroupHandle_t s_rec_events = NULL;
@@ -381,7 +397,8 @@ static void recorder_enter_error(recorder_reason_t reason) {
 static bool recorder_manifest_record_wav(const char *wav_path,
                                          const char *rec_id,
                                          const char *started_at,
-                                         const char *state) {
+                                         const char *state,
+                                         bool full_rotation) {
     char sha[RECORDER_SHA256_HEX_LEN];
     uint32_t size_bytes = 0;
     uint32_t pcm_bytes = 0;
@@ -406,7 +423,17 @@ static bool recorder_manifest_record_wav(const char *wav_path,
         ESP_LOGE(TAG, "stage: manifest, result: error, reason: manifest time");
         return false;
     }
-    if (!device_manifest_hash_wav_file(wav_path, sha, &size_bytes)) {
+    if (full_rotation) {
+        struct stat st;
+        uint8_t digest[32];
+        size_bytes = RECORDER_WAV_HEADER_SIZE + ROTATED_PCM_BYTES;
+        if (stat(wav_path, &st) != 0 || !S_ISREG(st.st_mode) ||
+            st.st_size != size_bytes) {
+            return false;
+        }
+        sha256_final(&s_rotation_hash, digest);
+        sha256_to_hex(digest, sha);
+    } else if (!device_manifest_hash_wav_file(wav_path, sha, &size_bytes)) {
         ESP_LOGE(TAG, "stage: manifest, result: error, reason: manifest hash");
         return false;
     }
@@ -1059,6 +1086,7 @@ static void recorder_writer_task(void *arg) {
         return;
     }
     wav_rotation_state_init(&s_seg_state, s_seg_part, s_seg_wav);
+    rotation_hash_begin();
     seg_start_tick = xTaskGetTickCount();
     xEventGroupSetBits(s_rec_events, REC_BIT_WRITER_READY);
 
@@ -1090,6 +1118,7 @@ static void recorder_writer_task(void *arg) {
                 running = false;
                 break;
             }
+            sha256_update(&s_rotation_hash, full, full_len);
             if (xSemaphoreTake(s_rec_lock, portMAX_DELAY) == pdTRUE) {
                 pcm_pipeline_note_sd_write(&s_pipeline, latency_us);
                 pcm_pipeline_release_full(&s_pipeline);
@@ -1113,6 +1142,9 @@ static void recorder_writer_task(void *arg) {
                 }
                 recorder_log_diagnostics();
             }
+            if (seg_bytes >= ROTATED_PCM_BYTES) {
+                break;
+            }
         }
         if (recorder_stop_requested()) {
             running = false;
@@ -1121,18 +1153,13 @@ static void recorder_writer_task(void *arg) {
         {
             char now_date[RECORDER_DATE_STR_LEN];
             char now_time[RECORDER_TIME_STR_LEN];
-            uint32_t elapsed_sec;
-            TickType_t now_tick;
             bool date_changed = false;
             wav_rotate_events_t ev = { false, false, false };
             wav_rotate_reason_t reason = WAV_ROTATE_NONE;
 
             recorder_current_date_time(now_date, now_time);
-            now_tick = xTaskGetTickCount();
-            elapsed_sec =
-                (uint32_t)((now_tick - seg_start_tick) / configTICK_RATE_HZ);
             date_changed = (strcmp(now_date, seg_date) != 0);
-            reason = wav_rotation_should_rotate(elapsed_sec, seg_bytes,
+            reason = wav_rotation_should_rotate(seg_bytes / RECORDER_BYTE_RATE, seg_bytes,
                                                 date_changed, &ev);
             if (reason == WAV_ROTATE_USB ||
                 reason == WAV_ROTATE_LOW_BATTERY ||
@@ -1157,7 +1184,8 @@ static void recorder_writer_task(void *arg) {
                          recorder_rotate_reason_str(reason));
                 if (!recorder_manifest_record_wav(
                         s_seg_wav, s_seg_rec_id, s_seg_started,
-                        DEVICE_MANIFEST_STATE_FINALIZED)) {
+                        DEVICE_MANIFEST_STATE_FINALIZED,
+                        seg_bytes == ROTATED_PCM_BYTES)) {
                     if (xSemaphoreTake(s_rec_lock, portMAX_DELAY) == pdTRUE) {
                         pcm_pipeline_note_sd_error(&s_pipeline);
                         xSemaphoreGive(s_rec_lock);
@@ -1219,6 +1247,7 @@ static void recorder_writer_task(void *arg) {
                 memcpy(seg_date, now_date, sizeof(seg_date));
                 wav_rotation_state_init(&s_seg_state, s_seg_part, s_seg_wav);
                 seg_bytes = 0;
+                rotation_hash_begin();
                 seg_start_tick = xTaskGetTickCount();
                 since_flush = 0;
                 ESP_LOGI(TAG,
@@ -1357,7 +1386,7 @@ static void recorder_writer_task(void *arg) {
         ESP_LOGI(TAG, "stage: finalize, result: ok");
         if (!recorder_manifest_record_wav(s_seg_wav, s_seg_rec_id,
                                           s_seg_started,
-                                          DEVICE_MANIFEST_STATE_FINALIZED)) {
+                                          DEVICE_MANIFEST_STATE_FINALIZED, false)) {
             if (xSemaphoreTake(s_rec_lock, portMAX_DELAY) == pdTRUE) {
                 pcm_pipeline_note_sd_error(&s_pipeline);
                 xSemaphoreGive(s_rec_lock);
