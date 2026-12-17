@@ -1592,15 +1592,47 @@ static bool valid_date_dir(const char *name) {
     return valid_calendar_date(year, mon, day);
 }
 
-// Ensure one `.wav` has a manifest entry. Missing entries are appended;
-// present ids are left untouched (idempotent); unparseable names,
-// hash failures, or non-UUID ids are skipped (not fatal).
+// The scan validated the document before walking the directory. Reuse only
+// the digest. Upsert still checks path, size, duration and start time.
+static bool wake_wav_digest(const char *path, const char *manifest_path,
+                            const char *id, char sha[65], uint32_t *size) {
+    struct stat st;
+    char needle[96], *doc = NULL;
+    const char *hit, *end, *digest;
+    size_t len, digest_len;
+    int n = snprintf(needle, sizeof(needle), "\"recordingId\":\"%s\"", id);
+    if (n < 0 || (size_t)n >= sizeof(needle) ||
+        !read_file_bounded(manifest_path, &doc, &len, RECORDER_MANIFEST_MAX_BYTES)) {
+        return false;
+    }
+    hit = memfind(doc, len, needle);
+    if (hit == NULL) {
+        free(doc);
+        return device_manifest_hash_wav_file(path, sha, size);
+    }
+    end = strchr(hit, '}');
+    if (!end || !json_string_field(hit, (size_t)(end - hit), "\"sha256\"",
+                                   NULL, &digest, &digest_len) || digest_len != 64u) {
+        free(doc);
+        return false;
+    }
+    memcpy(sha, digest, 64u);
+    sha[64] = '\0';
+    free(doc);
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_size < RECORDER_WAV_HEADER_SIZE || (uint64_t)st.st_size > UINT32_MAX) {
+        return false;
+    }
+    *size = (uint32_t)st.st_size;
+    return finalized_wav_valid(path, *size);
+}
+
 static bool ensure_one_wav(const char *wav_path, const char *rel_filename,
                            const char *date_dir_or_null, const char *base,
                            const char *manifest_path, const char *tmp_path,
                            const char *device_id, const char *updated_at,
                            const char *state, uint32_t *indexed,
-                           uint32_t *skipped) {
+                           uint32_t *skipped, bool manual_wake) {
     char rec_id[65];
     char sha[RECORDER_SHA256_HEX_LEN];
     uint32_t size_bytes = 0;
@@ -1660,8 +1692,10 @@ static bool ensure_one_wav(const char *wav_path, const char *rel_filename,
             return true;
         }
     }
-    if (!device_manifest_hash_wav_file(wav_path, sha, &size_bytes) ||
-        size_bytes < RECORDER_WAV_HEADER_SIZE) {
+    bool valid = manual_wake
+        ? wake_wav_digest(wav_path, manifest_path, rec_id, sha, &size_bytes)
+        : device_manifest_hash_wav_file(wav_path, sha, &size_bytes);
+    if (!valid || size_bytes < RECORDER_WAV_HEADER_SIZE) {
         // A canonical UUID WAV that could not be hashed/parsed cannot be
         // ignored as "legacy": the PC would otherwise sync a partial tree.
         s_scan_error = DEVICE_MANIFEST_SCAN_WAV_UNREADABLE;
@@ -1716,7 +1750,7 @@ static bool ensure_one_wav(const char *wav_path, const char *rel_filename,
     return false;
 }
 
-bool device_manifest_sync_wav_dir(const char *recordings_dir,
+static bool scan_wav_dir(bool manual_wake, const char *recordings_dir,
                                   const char *manifest_path,
                                   const char *tmp_path, const char *device_id,
                                   const char *updated_at, const char *state,
@@ -1849,7 +1883,7 @@ bool device_manifest_sync_wav_dir(const char *recordings_dir,
                 }
                 if (!ensure_one_wav(wav, rel, ent->d_name, subent->d_name,
                                     manifest_path, tmp_path, device_id,
-                                    updated_at, state, &indexed, &skipped)) {
+                                    updated_at, state, &indexed, &skipped, manual_wake)) {
                     // Existing RAW and manifest stay on SD for recovery.
                     closedir(sub);
                     closedir(dir);
@@ -1901,4 +1935,16 @@ bool device_manifest_sync_wav_dir(const char *recordings_dir,
         *out_skipped = skipped;
     }
     return true;
+}
+
+bool device_manifest_sync_wav_dir(const char *dir, const char *manifest,
+                                  const char *tmp, const char *id, const char *now,
+                                  const char *state, uint32_t *added, uint32_t *skipped) {
+    return scan_wav_dir(false, dir, manifest, tmp, id, now, state, added, skipped);
+}
+
+bool device_manifest_sync_wav_dir_on_wake(const char *dir, const char *manifest,
+                                          const char *tmp, const char *id, const char *now,
+                                          const char *state, uint32_t *added, uint32_t *skipped) {
+    return scan_wav_dir(true, dir, manifest, tmp, id, now, state, added, skipped);
 }

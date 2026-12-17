@@ -251,6 +251,8 @@ def native_manifest(tmp_path_factory):
         [ctypes.POINTER(ctypes.c_uint32)] * 2
     )
     lib.device_manifest_sync_wav_dir.restype = ctypes.c_bool
+    lib.device_manifest_sync_wav_dir_on_wake.argtypes = lib.device_manifest_sync_wav_dir.argtypes
+    lib.device_manifest_sync_wav_dir_on_wake.restype = ctypes.c_bool
     lib.device_manifest_has_append_room.argtypes = [ctypes.c_char_p] * 2
     lib.device_manifest_has_append_room.restype = ctypes.c_bool
     lib.device_manifest_last_scan_error.argtypes = []
@@ -627,13 +629,39 @@ def test_missing_manifest_cannot_reset_nonempty_recording_history():
     assert "MANIFEST_RECOVERY_REQUIRED" in ensure
 
 
-def _scan(native_manifest, directory, final, temp):
+def _scan(native_manifest, directory, final, temp, *, wake=False):
     added, excluded = ctypes.c_uint32(), ctypes.c_uint32()
-    ok = native_manifest.device_manifest_sync_wav_dir(
+    scan = (native_manifest.device_manifest_sync_wav_dir_on_wake if wake
+            else native_manifest.device_manifest_sync_wav_dir)
+    ok = scan(
         _b(directory), _b(final), _b(temp), _b(DEVICE_ID), _b(NOW),
         _b("recovered"), ctypes.byref(added), ctypes.byref(excluded),
     )
     return ok, added.value, excluded.value
+
+
+def test_manual_wake_reuses_only_indexed_digest(native_manifest, tmp_path):
+    final, temp = _create(tmp_path, [])
+    folder = tmp_path / "recordings" / "2026-10-13"
+    folder.mkdir(parents=True)
+    wav = folder / Path(_entry(1)["filename"]).name
+    data = _wav(bytes(32000))
+    wav.write_bytes(data)
+    native_manifest.manifest_test_reset()
+    args = (native_manifest, folder.parent, final, temp)
+    assert _scan(*args, wake=True) == (True, 1, 0)
+    saved = final.read_bytes()
+    assert json.loads(saved)["recordings"][0]["sha256"] == hashlib.sha256(data).hexdigest()
+    # Same-size payload damage is detected by a full scan, not by fast wake.
+    wav.write_bytes(data[:-1] + b"X")
+    assert _scan(*args, wake=True) == (True, 0, 0)
+    assert not _scan(*args)[0]
+    for bad in (b"FAIL" + data[4:], _wav(bytes(16000)), data[:-2]):
+        wav.write_bytes(bad)
+        assert not _scan(*args, wake=True)[0]
+    wav.unlink()
+    assert not _scan(*args, wake=True)[0]
+    assert final.read_bytes() == saved
 
 
 def test_reverse_completeness_missing_committed_wav_fails_and_recovers(

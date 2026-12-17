@@ -197,6 +197,12 @@ bool device_manifest_sync_wav_dir(const char *recordings_dir,
                                   const char *updated_at, const char *state,
                                   uint32_t *out_added, uint32_t *out_skipped);
 
+// Manual wake after safe release only. Known WAVs retain their committed
+// digest; new files still get a full hash. PC verifies newly copied bytes.
+bool device_manifest_sync_wav_dir_on_wake(const char *dir, const char *manifest,
+                                          const char *tmp, const char *id, const char *now,
+                                          const char *state, uint32_t *added, uint32_t *skipped);
+
 #ifdef __cplusplus
 }
 #endif
