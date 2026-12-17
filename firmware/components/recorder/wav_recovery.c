@@ -301,15 +301,17 @@ static bool rewrite_header_with_sync(const char *part_path,
     if (fclose(fp) != 0) {
         return false;
     }
-    // Best-effort filesystem shrink for an odd tail: the header already
-    // declares the even size (what decoders honor), so a truncate failure
-    // never fails the recovery itself.
+    // A finalized WAV must agree with its header. Leave the part for
+    // another recovery attempt if the odd tail could not be removed.
     {
         bool size_ok = false;
         long size = file_size_local(part_path, &size_ok);
         long want = (long)(RECORDER_WAV_HEADER_SIZE + recovered_pcm);
-        if (size_ok && size > want) {
-            (void)truncate(part_path, (off_t)want);
+        if (!size_ok || size < want || size > want + 1L) {
+            return false;
+        }
+        if (size > want && truncate(part_path, (off_t)want) != 0) {
+            return false;
         }
     }
     return true;
@@ -357,7 +359,10 @@ wav_recovery_outcome_t wav_recovery_recover_file(const char *part_path,
         return WAV_RECOVERY_ERROR;
     }
     size = file_size_local(part_path, &size_ok);
-    if (!size_ok || size < (long)RECORDER_WAV_HEADER_SIZE) {
+    if (!size_ok) {
+        return WAV_RECOVERY_ERROR;
+    }
+    if (size < (long)(RECORDER_WAV_HEADER_SIZE + RECORDER_BYTES_PER_SAMPLE)) {
         if (quarantine_move(part_path, quarantine_dir, NULL, 0)) {
             return WAV_RECOVERY_QUARANTINED;
         }

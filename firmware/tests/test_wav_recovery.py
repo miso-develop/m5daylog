@@ -122,7 +122,7 @@ def mirror_recover_file(part: Path, wav: Path, quarantine: Path):
         part.rename(dest)
         return "quarantined"
     size = part.stat().st_size
-    if size < 44:
+    if size < HEADER + 2:
         dest = quarantine / part.name
         part.rename(dest)
         return "quarantined"

@@ -197,7 +197,9 @@ def native_manifest(tmp_path_factory):
     wrapper = work / "fat_rename.c"
     wrapper.write_text(RENAME_EMULATOR, encoding="utf-8")
     objects = []
-    for source in ("device_manifest.c", "device_identity.c", "sha256.c"):
+    for source in ("device_manifest.c", "device_identity.c", "sha256.c",
+                   "wav_recovery.c", "wav_rotation.c", "wav_part.c", "sd_pcm_sink.c",
+                   "pcm_pipeline.c"):
         obj = work / (source + ".o")
         subprocess.run(
             # The native durability path uses POSIX fileno() under strict C11.
@@ -253,6 +255,8 @@ def native_manifest(tmp_path_factory):
     lib.device_manifest_sync_wav_dir.restype = ctypes.c_bool
     lib.device_manifest_sync_wav_dir_on_wake.argtypes = lib.device_manifest_sync_wav_dir.argtypes
     lib.device_manifest_sync_wav_dir_on_wake.restype = ctypes.c_bool
+    lib.wav_recovery_scan_recordings.argtypes = [ctypes.c_char_p] * 3 + [ctypes.c_void_p]
+    lib.wav_recovery_scan_recordings.restype = ctypes.c_bool
     lib.device_manifest_has_append_room.argtypes = [ctypes.c_char_p] * 2
     lib.device_manifest_has_append_room.restype = ctypes.c_bool
     lib.device_manifest_last_scan_error.argtypes = []
@@ -638,6 +642,34 @@ def _scan(native_manifest, directory, final, temp, *, wake=False):
         _b("recovered"), ctypes.byref(added), ctypes.byref(excluded),
     )
     return ok, added.value, excluded.value
+
+
+def test_interrupted_wavs_recover_then_index_once(native_manifest, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    native_manifest.manifest_test_reset()
+    final, temp = _create(Path("."), [])
+    recordings = Path("recordings")
+    quarantine = Path("quarantine")
+    (recordings / "2026-10-13").mkdir(parents=True)
+    wav = Path(_entry(1)["filename"])
+    pcm = bytes(range(256)) * 128
+    Path(str(wav) + ".part").write_bytes(_wav() + pcm + b"x")
+    damaged = {}
+    for i, data in enumerate((_wav(), _wav() + b"x", b"bad"), 2):
+        part = Path(_entry(i)["filename"] + ".part")
+        part.write_bytes(data)
+        damaged[part.name] = data
+    for attempt in range(2):
+        stats = (ctypes.c_uint32 * 6)()
+        assert native_manifest.wav_recovery_scan_recordings(
+            _b(recordings), _b(quarantine), None, stats)
+        assert list(stats[:4]) == ([4, 1, 3, 0] if attempt == 0 else [0] * 4)
+        assert wav.read_bytes() == _wav(pcm)
+        assert {p.name: p.read_bytes() for p in quarantine.iterdir()} == damaged
+        assert _scan(native_manifest, recordings, final, temp) == (True, 1 - attempt, 0)
+        row, = json.loads(final.read_bytes())["recordings"]
+        assert row["sha256"] == hashlib.sha256(_wav(pcm)).hexdigest()
+        assert row["durationMs"] == 1024
 
 
 def test_manual_wake_reuses_only_indexed_digest(native_manifest, tmp_path):
