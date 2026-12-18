@@ -8,11 +8,13 @@ their field set.
 from __future__ import annotations
 
 import calendar
+import errno
 import hashlib
 import json
 import os
 import re
 import sqlite3
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -385,7 +387,7 @@ def copy_verified_stream(
     *,
     expected_size: int,
     expected_sha256: str,
-    chunk_size: int = 1024 * 1024,
+    chunk_size: int = 128 * 1024,
 ) -> None:
     """Copy from byte zero into a fresh partial and verify before return."""
     if chunk_size <= 0:
@@ -396,7 +398,22 @@ def copy_verified_stream(
     total = 0
     with _open_fresh_partial(partial) as output:
         while True:
-            chunk = reader.read(chunk_size)
+            try:
+                chunk = reader.read(chunk_size)
+            except OSError as exc:
+                # Keep the original file handle. A failed read may have
+                # advanced it even when no bytes reached the destination.
+                if not (
+                    isinstance(exc, TimeoutError)
+                    or exc.errno in {errno.EIO, errno.ETIMEDOUT, errno.EAGAIN}
+                    or getattr(exc, "winerror", None) in {21, 23, 31, 121, 1117}
+                    or (os.name == "nt" and exc.errno == errno.EINVAL)
+                ) or not reader.seekable():
+                    raise
+                time.sleep(0.5)
+                if reader.seek(total) != total:
+                    raise
+                chunk = reader.read(chunk_size)
             if not chunk:
                 break
             output.write(chunk)

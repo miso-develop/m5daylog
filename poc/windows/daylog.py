@@ -148,6 +148,7 @@ def release(root, *, adjust_clock=True):
         try:
             result = copy_recordings(root)
         except OSError as exc:
+            print(f"コピー失敗 errno={exc.errno} winerror={getattr(exc, 'winerror', None)}")
             transient = (
                 isinstance(exc, TimeoutError)
                 or exc.errno in {errno.EIO, errno.ETIMEDOUT, errno.EAGAIN}

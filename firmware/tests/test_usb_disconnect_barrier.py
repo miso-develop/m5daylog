@@ -167,7 +167,9 @@ def test_manual_wake_runtime_delegates_to_production_recovery_seam():
     recovery = WAKE_RECOVERY.read_text(encoding="utf-8")
 
     fn_at = runtime.index("bool recorder_task87_manifest_sync_wav_dir")
-    base_call_at = runtime.index("device_manifest_sync_wav_dir(", fn_at)
+    base_call_at = runtime.index("device_manifest_sync_wav_dir_on_wake(", fn_at)
+    assert "device_manifest_sync_wav_dir(" not in runtime[fn_at:runtime.index("\n}", fn_at)]
+    assert "if (!ok || !waking)" in runtime[base_call_at:runtime.index("\n}", fn_at)]
     recover_at = runtime.index("task87_wake_recovery_complete_device_recovery", base_call_at)
     assert base_call_at < recover_at
     assert "#define device_manifest_sync_wav_dir recorder_task87_manifest_sync_wav_dir" in runtime

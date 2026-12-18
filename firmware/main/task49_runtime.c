@@ -28,17 +28,6 @@ static void recorder_task49_delete(TaskHandle_t task);
 #include "usb_cdc_protocol.h"
 #include "usb_msc_ownership.h"
 
-// The real manifest function remains in the recorder component; the macro
-// above only redirects calls compiled from main.c in this translation unit.
-extern bool device_manifest_sync_wav_dir(const char *recordings_dir,
-                                         const char *manifest_path,
-                                         const char *tmp_path,
-                                         const char *device_id,
-                                         const char *updated_at,
-                                         const char *state,
-                                         uint32_t *out_added,
-                                         uint32_t *out_skipped);
-
 #define REC_BIT_WRITER_FINALIZED (1u << 4)
 #define REC_BIT_CAPTURE_DONE     (1u << 5)
 #define REC_BIT_BATTERY_DONE     (1u << 6)
@@ -162,11 +151,11 @@ bool recorder_task87_manifest_sync_wav_dir(const char *recordings_dir,
                                            uint32_t *out_added,
                                            uint32_t *out_skipped) {
     bool waking = task87_wake_recovery_pending(&s_wake_recovery);
-    bool ok = waking
-        ? device_manifest_sync_wav_dir_on_wake(recordings_dir, manifest_path,
-              tmp_path, device_id, updated_at, state, out_added, out_skipped)
-        : device_manifest_sync_wav_dir(recordings_dir, manifest_path,
-              tmp_path, device_id, updated_at, state, out_added, out_skipped);
+    // A low-battery stop followed by USB power is a normal boot. Reuse
+    // committed digests here too. Unknown WAVs still require a full hash.
+    bool ok = device_manifest_sync_wav_dir_on_wake(
+        recordings_dir, manifest_path, tmp_path, device_id, updated_at,
+        state, out_added, out_skipped);
     if (!ok || !waking) {
         return ok;
     }

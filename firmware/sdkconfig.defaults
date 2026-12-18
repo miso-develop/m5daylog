@@ -21,6 +21,11 @@ CONFIG_FATFS_MAX_LFN=255
 # Fix the image header to 8MB; never select 2MB.
 CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 
+# Continuous PDM capture needs a stable peripheral clock. Reduce CPU
+# frequency and optimize the PCM and SHA loops without sleeping mid-DMA.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_80=y
+CONFIG_COMPILER_OPTIMIZATION_PERF=y
+
 # Tasks #49/#87: one composite TinyUSB device. MSC keeps exclusive microSD
 # ownership; D-031 adds the minimal canonical CDC v1 RELEASE_STORAGE transport.
 # Task #50 will extend this same parser/dispatcher after rebasing onto #87.

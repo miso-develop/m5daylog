@@ -6,6 +6,7 @@ All identifiers, metadata, paths, and byte payloads are synthetic.
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import io
 import json
@@ -228,6 +229,37 @@ class SafetyTests(unittest.TestCase):
 
 
 class SyncTests(unittest.TestCase):
+    def test_read_retry_returns_to_committed_offset(self):
+        sync = sync_module()
+
+        class FailingRead(io.BytesIO):
+            failures = 0
+
+            def read(self, size):
+                if self.tell() == 4 and self.failures:
+                    self.failures -= 1
+                    super().read(2)
+                    raise OSError(errno.EIO, "synthetic read error")
+                return super().read(size)
+
+        data = b"abcdefghijk"
+        with TemporaryDirectory() as tmp:
+            partial = Path(tmp) / "test.partial"
+            args = dict(
+                expected_size=len(data),
+                expected_sha256=hashlib.sha256(data).hexdigest(),
+                chunk_size=4,
+            )
+            reader = FailingRead(data)
+            reader.failures = 1
+            sync.copy_verified_stream(reader, partial, **args)
+            self.assertEqual(partial.read_bytes(), data)
+            reader = FailingRead(data)
+            reader.failures = 2
+            with self.assertRaises(OSError):
+                sync.copy_verified_stream(reader, partial, **args)
+            self.assertEqual(partial.read_bytes(), data[:4])
+
     def run_sync(self, mount, library, db_path):
         return sync_module().sync_device(
             mount,
