@@ -18,6 +18,7 @@ extern "C" {
 esp_err_t recorder_status_led_init(void);
 esp_err_t recorder_status_led_set_state(recorder_state_t state);
 void recorder_status_led_confirm(recorder_state_t expected);
+void recorder_status_led_blink_stop(recorder_state_t state);
 void recorder_status_led_deinit(void);
 
 #ifdef __cplusplus

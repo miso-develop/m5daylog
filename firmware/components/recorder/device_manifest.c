@@ -520,10 +520,17 @@ static const char *memfind(const char *hay, size_t hay_len, const char *ndl) {
     if (nlen == 0u || hay_len < nlen) {
         return NULL;
     }
-    for (i = 0; i + nlen <= hay_len; ++i) {
-        if (memcmp(hay + i, ndl, nlen) == 0) {
-            return hay + i;
+    // Skip directly to candidate starts. During rotation the writer must
+    // finish several snapshot checks before the PCM ring fills.
+    for (i = 0; i <= hay_len - nlen; ++i) {
+        const char *hit = memchr(hay + i, ndl[0], hay_len - nlen - i + 1u);
+        if (hit == NULL) {
+            break;
         }
+        if (memcmp(hit, ndl, nlen) == 0) {
+            return hit;
+        }
+        i = (size_t)(hit - hay);
     }
     return NULL;
 }
@@ -838,8 +845,10 @@ static bool manifest_snapshot_valid(const char *doc, size_t len,
             !device_manifest_is_valid_sha256_hex(hash)) {
             return false;
         }
+        // Each strictly parsed entry begins with this key. Match the opening
+        // brace too, so only one candidate per remaining entry is usual.
         printed = snprintf(duplicate_needle, sizeof(duplicate_needle),
-                           "\"recordingId\":\"%s\"", uuid);
+                           "{\"recordingId\":\"%s\"", uuid);
         if (printed < 0 || (size_t)printed >= sizeof(duplicate_needle) ||
             memfind(p, (size_t)(end - p), duplicate_needle) != NULL) {
             return false;

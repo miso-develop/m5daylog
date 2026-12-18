@@ -142,6 +142,19 @@ def test_status_led_is_dark_normally_and_distinguishes_terminal_states():
     assert "s_led_state == RECORDER_STATE_LOW_BATTERY_STOP" in src
 
 
+def test_terminal_blink_count_and_precedence():
+    src = LED_C.read_text(encoding="utf-8")
+    blink = src.split("void recorder_status_led_blink_stop", 1)[1].split(
+        "void recorder_status_led_deinit", 1
+    )[0]
+    assert "state == RECORDER_STATE_ERROR ? 2 : 1" in blink
+    assert "state != RECORDER_STATE_LOW_BATTERY_STOP" in blink
+    assert blink.index("s_led_state == state") < blink.index("recorder_status_led_write")
+    locked = blink.split("xSemaphoreTake", 1)[1].split("xSemaphoreGive", 1)[0]
+    assert "vTaskDelay" not in locked
+    assert "recorder_status_led_blink_stop(state)" in MAIN.read_text(encoding="utf-8")
+
+
 def test_status_led_serializes_shared_rmt_access_across_recorder_tasks():
     src = LED_C.read_text(encoding="utf-8")
     assert '#include "freertos/semphr.h"' in src

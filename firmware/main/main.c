@@ -1497,7 +1497,13 @@ void app_main(void) {
     }
 
     while (true) {
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        recorder_state_t state = recorder_current_state();
+        if (state == RECORDER_STATE_ERROR || state == RECORDER_STATE_LOW_BATTERY_STOP) {
+            recorder_status_led_blink_stop(state);
+            vTaskDelay(pdMS_TO_TICKS(1500));
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(5000));
+        }
         ESP_LOGI(TAG, "stage: scaffold, result: idle, state: %s",
                  recorder_state_str(recorder_current_state()));
     }

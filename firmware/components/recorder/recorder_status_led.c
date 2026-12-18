@@ -223,6 +223,31 @@ void recorder_status_led_confirm(recorder_state_t expected) {
     }
 }
 
+// Run only on the idle supervisor after capture stops. Do not hold the
+// LED mutex across delays: ERROR must be able to replace an amber pulse.
+void recorder_status_led_blink_stop(recorder_state_t state) {
+    if (state != RECORDER_STATE_ERROR && state != RECORDER_STATE_LOW_BATTERY_STOP) {
+        return;
+    }
+    const int flashes = state == RECORDER_STATE_ERROR ? 2 : 1;
+    for (int i = 0; i < flashes; ++i) {
+        if (recorder_status_led_set_state(state) != ESP_OK) {
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(250));
+        if (xSemaphoreTake(s_led_lock, portMAX_DELAY) != pdTRUE) {
+            return;
+        }
+        if (s_led_state == state) {
+            (void)recorder_status_led_write(0, 0, 0, false);
+        }
+        xSemaphoreGive(s_led_lock);
+        if (i + 1 < flashes) {
+            vTaskDelay(pdMS_TO_TICKS(200));
+        }
+    }
+}
+
 void recorder_status_led_deinit(void) {
     if (s_led_lock == NULL ||
         xSemaphoreTake(s_led_lock, portMAX_DELAY) != pdTRUE) {

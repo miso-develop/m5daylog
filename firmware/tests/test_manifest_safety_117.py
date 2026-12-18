@@ -696,6 +696,14 @@ def test_manual_wake_reuses_only_indexed_digest(native_manifest, tmp_path):
     assert final.read_bytes() == saved
 
 
+def test_last_duplicate_is_rejected_in_large_index(native_manifest, tmp_path):
+    rows = [_entry(n) for n in range(1, 65)]
+    rows[-1]["recordingId"] = rows[0]["recordingId"]
+    final, _ = _create(tmp_path, rows)
+    native_manifest.manifest_test_reset()
+    assert not native_manifest.device_manifest_has_append_room(_b(final), _b(DEVICE_ID))
+
+
 def test_boot_scan_after_32_existing_and_32_rotations(native_manifest, tmp_path):
     # Simulate 16 hours of half-hour segments on an already populated card.
     # Sparse payloads exercise the real headers and sizes without storing PCM.
