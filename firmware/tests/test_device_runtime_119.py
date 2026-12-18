@@ -56,7 +56,7 @@ def production_fragments():
 
     writer = main[main.index("static void recorder_writer_task(void *arg) {"):]
     live_start = writer.index("            if (!sd_pcm_sink_write_chunk(&s_sink, full, full_len")
-    live_end = writer.index("        }\n        if (recorder_stop_requested()) {", live_start)
+    live_end = writer.index("        }\n        if (pending_mv > 0 && writer_io_ok) {", live_start)
     live_fragment = writer[live_start:live_end]
 
     terminal_start = writer.index("    // The producer must complete I2S teardown before the terminal drain.")

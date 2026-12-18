@@ -132,6 +132,17 @@ def test_battery_samples_feed_start_and_stop_events():
     assert "RECORDER_REASON_LOW_BATTERY," in monitor
 
 
+def test_rotation_battery_is_queued_after_manifest_and_written_outside_rotation():
+    main = MAIN.read_text(encoding="utf-8")
+    writer = main.split("static void recorder_writer_task", 1)[1]
+    capture = writer.index("rotation_mv = s_last_battery_mv")
+    commit = writer.index("recorder_manifest_record_wav(", capture)
+    queue = writer.index("pending_mv = rotation_mv", commit)
+    assert capture < writer.index("wav_rotation_finalize_once(", capture) < commit < queue
+    assert "append_rotation_battery(" not in writer[capture:writer.index("rotation_hash_begin()", queue)]
+    assert writer.count("append_rotation_battery(rotations, pending_mv)") == 2
+
+
 def test_status_led_is_dark_normally_and_distinguishes_terminal_states():
     cfg = CFG.read_text(encoding="utf-8")
     src = LED_C.read_text(encoding="utf-8")

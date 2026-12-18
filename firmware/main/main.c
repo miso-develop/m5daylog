@@ -918,6 +918,29 @@ static void recorder_log_diagnostics(void) {
              buf_bytes, overrun, stalls, sd_err, max_lat);
 }
 
+// Only the writer appends these samples. Serialize with state transitions
+// but keep the extra SD operation out of the rotation's critical path.
+static void append_rotation_battery(uint32_t segment, int mv) {
+    if (mv <= 0 || xSemaphoreTake(s_state_lock, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+    bool ok = false;
+    if (s_state_events_ready) {
+        FILE *f = fopen(RECORDER_EVENTS_PATH, "ab");
+        if (f != NULL) {
+            ok = fprintf(f, "{\"event\":\"rotation_battery\",\"segment\":%" PRIu32
+                            ",\"batteryMv\":%d}\n", segment, mv) > 0;
+            if (fclose(f) != 0) {
+                ok = false;
+            }
+        }
+    }
+    xSemaphoreGive(s_state_lock);
+    if (!ok) {
+        ESP_LOGW(TAG, "stage: diagnostics, result: append-failed, type: rotation_battery");
+    }
+}
+
 static void recorder_log_writer_stack_hw(const char *reason) {
     UBaseType_t hw = uxTaskGetStackHighWaterMark(NULL);
     ESP_LOGI(TAG, "stage: record, result: stack, writer_hw: %u, reason: %s",
@@ -926,6 +949,8 @@ static void recorder_log_writer_stack_hw(const char *reason) {
 
 static void recorder_writer_task(void *arg) {
     uint32_t since_flush = 0;
+    uint32_t rotations = 0;
+    int pending_mv = 0;
     bool running = true;
     char seg_date[RECORDER_DATE_STR_LEN];
     char cur_time[RECORDER_TIME_STR_LEN];
@@ -1164,6 +1189,10 @@ static void recorder_writer_task(void *arg) {
                 break;
             }
         }
+        if (pending_mv > 0 && writer_io_ok) {
+            append_rotation_battery(rotations, pending_mv);
+            pending_mv = 0;
+        }
         if (recorder_stop_requested()) {
             running = false;
             break;
@@ -1190,6 +1219,11 @@ static void recorder_writer_task(void *arg) {
             }
             if (reason == WAV_ROTATE_TIME_30MIN ||
                 reason == WAV_ROTATE_MIDNIGHT) {
+                int rotation_mv = 0;
+                if (xSemaphoreTake(s_state_lock, portMAX_DELAY) == pdTRUE) {
+                    rotation_mv = s_last_battery_mv;
+                    xSemaphoreGive(s_state_lock);
+                }
                 if (!wav_rotation_finalize_once(&s_seg_state, &s_sink)) {
                     ESP_LOGE(TAG,
                              "stage: rotate, result: error, reason: finalize");
@@ -1215,6 +1249,8 @@ static void recorder_writer_task(void *arg) {
                     running = false;
                     break;
                 }
+                ++rotations;
+                pending_mv = rotation_mv;
                 // Finalization and hashing of the preceding WAV can take
                 // seconds. Sample the new segment's path time only after
                 // those operations, and reuse it for its committed startedAt.
@@ -1280,6 +1316,10 @@ static void recorder_writer_task(void *arg) {
         }
     }
 
+    // A stop can coincide with opening the next segment.
+    if (pending_mv > 0 && writer_io_ok) {
+        append_rotation_battery(rotations, pending_mv);
+    }
     // The producer must complete I2S teardown before the terminal drain.
     // Otherwise a STOP/USB attach can finalize a header-only WAV while
     // already-captured PCM is still below the first 32KiB boundary.

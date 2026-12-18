@@ -114,6 +114,7 @@ def report_battery(root):
     stops = {"USB_PREPARE": "USB接続", "LOW_BATTERY_STOP": "低電圧", "ERROR": "エラー"}
     sessions = []
     active = False
+    samples = None
     try:
         with (root / "M5DAYLOG/events.jsonl").open("rb") as log:
             for line in log:
@@ -121,21 +122,31 @@ def report_battery(root):
                     row = json.loads(line)
                 except (ValueError, RecursionError):
                     continue
-                if not isinstance(row, dict) or row.get("event") != "state":
+                if not isinstance(row, dict):
+                    continue
+                if row.get("event") == "rotation_battery" and samples is not None:
+                    # The writer may flush a queued sample after the stop event.
+                    segment = row.get("segment")
+                    if type(segment) is int and 1 <= segment <= 10000:
+                        samples[segment] = row.get("batteryMv")
+                    continue
+                if row.get("event") != "state":
                     continue
                 state = row.get("to")
                 if state == "RECORDING":
-                    sessions = sessions[-1:] + [[row.get("batteryMv"), None, "終了記録なし"]]
+                    samples = {}
+                    sessions = sessions[-1:] + [[row.get("batteryMv"), samples, None, "終了記録なし"]]
                     active = True
                 elif state == "RECOVER":
                     active = False
+                    samples = None
                 elif (
                     active
                     and row.get("from") == "RECORDING"
                     and isinstance(state, str)
                     and state in stops
                 ):
-                    sessions[-1][1:] = [row.get("batteryMv"), stops[state]]
+                    sessions[-1][2:] = [row.get("batteryMv"), stops[state]]
                     active = False
     except FileNotFoundError:
         return
@@ -145,8 +156,11 @@ def report_battery(root):
     if not sessions:
         return
     print("推定録音残量（3.60～4.20 Vの電圧目安、USB給電中は高めに出る場合があります）")
-    for label, (start, end, reason) in zip(["前回", "直近"][-len(sessions):], sessions):
+    for label, (start, samples, end, reason) in zip(["前回", "直近"][-len(sessions):], sessions):
         print(f"{label} 開始 {battery_text(start)} → 終了 {battery_text(end)} [{reason}]")
+        for segment, mv in sorted(samples.items()):
+            hours, minutes = divmod(segment * 30, 60)
+            print(f"  約{hours:02d}:{minutes:02d} 経過  {battery_text(mv)}")
 
 
 def copy_recordings(root):

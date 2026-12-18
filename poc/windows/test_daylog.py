@@ -143,6 +143,26 @@ class BatteryTests(TestCase):
             self.assertIn("3.880 V", latest)
             self.assertIn("USB接続", latest)
 
+            events = [
+                {"event": "state", "to": "RECORDING", "batteryMv": 4150},
+                {"event": "rotation_battery", "segment": 1, "batteryMv": 4030},
+                {"event": "state", "from": "RECORDING", "to": "LOW_BATTERY_STOP", "batteryMv": 3600},
+                {"event": "rotation_battery", "segment": 3, "batteryMv": 3740},
+                {"event": "state", "to": "RECOVER"},
+                {"event": "rotation_battery", "segment": 4, "batteryMv": 4200},
+                {"event": "state", "to": "RECORDING", "batteryMv": 3900},
+                {"event": "rotation_battery", "segment": 1, "batteryMv": 3800},
+            ]
+            log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+            with patch("sys.stdout", new_callable=io.StringIO) as output:
+                d.report_battery(root)
+            first, second = output.getvalue().split("直近")
+            self.assertIn("00:30 経過  4.030 V", first)
+            self.assertIn("01:30 経過  3.740 V", first)
+            self.assertNotIn("02:00", first)
+            self.assertIn("00:30 経過  3.800 V", second)
+            self.assertNotIn("01:30", second)
+
 
 def main():
     BatteryTests().test_battery()
