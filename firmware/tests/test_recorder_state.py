@@ -116,6 +116,22 @@ def test_capsule_power_hold_and_battery_monitor_use_verified_board_mapping():
     assert "RECORDER_LOW_BATTERY_CONFIRM_SAMPLES 3u" in cfg
 
 
+def test_battery_samples_feed_start_and_stop_events():
+    main = MAIN.read_text(encoding="utf-8")
+    capture = main.split("static void recorder_capture_task", 1)[1]
+    assert capture.index("recorder_power_read_battery_mv(&start_mv)") < capture.index(
+        "pdm_capture_init(&cfg"
+    )
+    assert "RECORDER_REASON_NONE, start_mv)" in capture
+    monitor = main.split("static void recorder_battery_task", 1)[1].split(
+        "static void recorder_capture_task", 1
+    )[0]
+    update = monitor.index("s_last_battery_mv = battery_mv")
+    assert monitor.index("xSemaphoreTake(s_state_lock") < update
+    assert update < monitor.index("xSemaphoreGive(s_state_lock)")
+    assert "RECORDER_REASON_LOW_BATTERY," in monitor
+
+
 def test_status_led_is_dark_normally_and_distinguishes_terminal_states():
     cfg = CFG.read_text(encoding="utf-8")
     src = LED_C.read_text(encoding="utf-8")

@@ -638,18 +638,24 @@ static void recorder_battery_task(void *arg) {
         vTaskDelete(NULL);
         return;
     }
-    if (recorder_power_init() != ESP_OK) {
-        ESP_LOGE(TAG, "stage: battery, result: error, reason: adc init");
-        recorder_enter_error(RECORDER_REASON_INTERNAL);
-        vTaskDelete(NULL);
-        return;
-    }
     while (!recorder_stop_requested()) {
         int battery_mv = 0;
         if (recorder_power_read_battery_mv(&battery_mv) != ESP_OK) {
             ESP_LOGE(TAG, "stage: battery, result: error, reason: adc read");
             recorder_enter_error(RECORDER_REASON_INTERNAL);
             break;
+        }
+        // USB_PREPARE and ERROR log the last recording sample instead of
+        // sampling after USB power has already started charging the cell.
+        if (xSemaphoreTake(s_state_lock, portMAX_DELAY) == pdTRUE) {
+            bool recording = s_rec_state.state == RECORDER_STATE_RECORDING;
+            if (recording) {
+                s_last_battery_mv = battery_mv;
+            }
+            xSemaphoreGive(s_state_lock);
+            if (!recording) {
+                break;
+            }
         }
         if (battery_mv <= RECORDER_LOW_BATTERY_MV) {
             low_samples++;
@@ -696,14 +702,27 @@ static void recorder_capture_task(void *arg) {
         vTaskDelete(NULL);
         return;
     }
+    // Initialize before enabling DMA. The monitor only starts reading
+    // after REC_BIT_RECORDING_READY, so there is a single ADC reader.
+    int start_mv = 0;
+    if (recorder_power_init() != ESP_OK ||
+        recorder_power_read_battery_mv(&start_mv) != ESP_OK) {
+        ESP_LOGE(TAG, "stage: battery, result: error, reason: initial sample");
+        recorder_power_deinit();
+        recorder_enter_error(RECORDER_REASON_INTERNAL);
+        vTaskDelete(NULL);
+        return;
+    }
     if (pdm_capture_init(&cfg, &capture) != ESP_OK) {
+        recorder_power_deinit();
         ESP_LOGE(TAG, "stage: record, result: error, reason: mic init");
         recorder_enter_error(RECORDER_REASON_MIC_INIT);
         vTaskDelete(NULL);
         return;
     }
     if (!recorder_transition_state(RECORDER_STATE_RECORDING,
-                                   RECORDER_REASON_NONE, 0)) {
+                                   RECORDER_REASON_NONE, start_mv)) {
+        recorder_power_deinit();
         recorder_enter_error(RECORDER_REASON_INTERNAL);
     } else {
         ESP_LOGI(TAG,

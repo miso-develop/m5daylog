@@ -109,7 +109,43 @@ class ClockTests(TestCase):
             self.assertEqual(commands, ["GET_INFO"])
 
 
+class BatteryTests(TestCase):
+    def test_battery(self):
+        self.assertEqual(d.battery_text(None), "測定値なし")
+        self.assertIn("約50%", d.battery_text(3900))
+        self.assertIn("約100%", d.battery_text(4200))
+        self.assertIn("約0%", d.battery_text(3550))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            d.report_battery(root)
+            log = root / "M5DAYLOG/events.jsonl"
+            log.parent.mkdir()
+            rows = [
+                ("RECOVER", "RECORDING", None),
+                ("RECORDING", "ERROR", None),
+                ("RECOVER", "RECORDING", 4180),
+                ("RECORDING", "LOW_BATTERY_STOP", 3598),
+                ("BOOT", "RECOVER", None),
+                ("RECOVER", "RECORDING", 3890),
+                ("RECORDING", "USB_PREPARE", 3880),
+            ]
+            log.write_text("\n".join(
+                json.dumps({"event": "state", "from": a, "to": b, "batteryMv": mv})
+                for a, b, mv in rows
+            ) + "\n{", encoding="utf-8")
+            with patch("sys.stdout", new_callable=io.StringIO) as output:
+                d.report_battery(root)
+            previous, latest = output.getvalue().splitlines()[-2:]
+            self.assertIn("4.180 V", previous)
+            self.assertIn("3.598 V", previous)
+            self.assertIn("低電圧", previous)
+            self.assertIn("3.890 V", latest)
+            self.assertIn("3.880 V", latest)
+            self.assertIn("USB接続", latest)
+
+
 def main():
+    BatteryTests().test_battery()
     ClockTests().test_intake()
     ClockTests().test_clock()
     with tempfile.TemporaryDirectory() as name:

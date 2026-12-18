@@ -99,6 +99,56 @@ def set_clock(cdc, expected_id):
         print("本体の時計をPCの時刻に合わせました。", flush=True)
 
 
+def battery_text(mv):
+    if type(mv) is not int or not 2500 <= mv <= 4300:
+        return "測定値なし"
+    # Voltage margin above the recorder cutoff, not a calibrated fuel gauge.
+    percent = min(100, max(0, (mv - 3600 + 15) // 30 * 5))
+    near_full = "（満充電に近い可能性）" if mv >= 4150 else ""
+    return f"{mv / 1000:.3f} V・約{percent}%{near_full}"
+
+
+def report_battery(root):
+    # A USB-powered restart may add a short session after a battery stop.
+    # Never pair an earlier start with a later boot's end.
+    stops = {"USB_PREPARE": "USB接続", "LOW_BATTERY_STOP": "低電圧", "ERROR": "エラー"}
+    sessions = []
+    active = False
+    try:
+        with (root / "M5DAYLOG/events.jsonl").open("rb") as log:
+            for line in log:
+                try:
+                    row = json.loads(line)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(row, dict) or row.get("event") != "state":
+                    continue
+                state = row.get("to")
+                if state == "RECORDING":
+                    sessions = sessions[-1:] + [[row.get("batteryMv"), None, "終了記録なし"]]
+                    active = True
+                elif state == "RECOVER":
+                    active = False
+                elif (
+                    active
+                    and row.get("from") == "RECORDING"
+                    and isinstance(state, str)
+                    and state in stops
+                ):
+                    sessions[-1][1:] = [row.get("batteryMv"), stops[state]]
+                    active = False
+    except FileNotFoundError:
+        return
+    except OSError:
+        print("電池ログを読み出せませんでした。")
+        return
+    if not sessions:
+        return
+    print("推定録音残量（3.60～4.20 Vの電圧目安、USB給電中は高めに出る場合があります）")
+    for label, (start, end, reason) in zip(["前回", "直近"][-len(sessions):], sessions):
+        print(f"{label} 開始 {battery_text(start)} → 終了 {battery_text(end)} [{reason}]")
+
+
 def copy_recordings(root):
     number = 0
 
@@ -133,6 +183,7 @@ def copy_recordings(root):
     for row in manifest["recordings"]:
         inspect_audio(paths[row["recordingId"]], row)
     print("WAV検証完了", flush=True)
+    report_battery(root)
     return result
 
 

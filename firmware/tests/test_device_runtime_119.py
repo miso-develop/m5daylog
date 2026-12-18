@@ -245,6 +245,7 @@ static void vTaskDelete(TaskHandle_t task) {
     if (!strcmp(actor, "rec_capture")) capture_delete++;
     if (!strcmp(actor, "rec_writer")) writer_delete++;
 }
+static void recorder_power_deinit(void) {}
 static int pdm_capture_init(const pdm_capture_config_t *cfg, pdm_capture_t *handle) {
     (void)cfg; (void)handle; return mic_init_failed ? ESP_FAIL : ESP_OK;
 }
