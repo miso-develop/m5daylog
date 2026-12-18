@@ -252,7 +252,11 @@ class SyncTests(unittest.TestCase):
             )
             reader = FailingRead(data)
             reader.failures = 1
-            sync.copy_verified_stream(reader, partial, **args)
+            updates = []
+            sync.copy_verified_stream(
+                reader, partial, progress=lambda *event: updates.append(event), **args
+            )
+            self.assertEqual(updates, [(0, 11, False), (4, 11, True), (11, 11, False)])
             self.assertEqual(partial.read_bytes(), data)
             reader = FailingRead(data)
             reader.failures = 2

@@ -1,3 +1,4 @@
+import errno
 import io
 import json
 import sys
@@ -11,6 +12,7 @@ import daylog as d
 
 sys.path.insert(0, str(d.ROOT / "pc/tests"))
 from test_sync import DEVICE_ID, write_device
+from m5daylog.sync import IntegrityError
 from m5daylog.capacity import FreeSpace64
 from m5daylog.release import EjectTarget
 
@@ -48,7 +50,7 @@ class ClockTests(TestCase):
             port.release_storage.assert_called_once()
             clock.side_effect = None
             root = "X:\\"
-            failure = OSError(d.errno.EIO, "test")
+            failure = OSError(errno.EIO, "test")
             with (
                 patch.object(d, "devices", return_value=[root]) as devices,
                 patch.object(d.time, "sleep"),
@@ -61,8 +63,8 @@ class ClockTests(TestCase):
                 clock.assert_called_once()
                 for error, count in (
                     (failure, 2),
-                    (d.IntegrityError(d.errno.EIO, "test"), 1),
-                    (OSError(d.errno.ENOSPC, "test"), 1),
+                    (IntegrityError(errno.EIO, "test"), 1),
+                    (OSError(errno.ENOSPC, "test"), 1),
                 ):
                     sync.reset_mock()
                     sync.side_effect = error

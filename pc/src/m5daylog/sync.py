@@ -16,6 +16,7 @@ import re
 import sqlite3
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -381,6 +382,14 @@ def _open_fresh_partial(partial: Path) -> BinaryIO:
     return os.fdopen(descriptor, "wb")
 
 
+def transient_io_error(exc: OSError) -> bool:
+    return not isinstance(exc, IntegrityError) and (
+        isinstance(exc, TimeoutError)
+        or exc.errno in {errno.EIO, errno.ETIMEDOUT, errno.EAGAIN}
+        or getattr(exc, "winerror", None) in {21, 23, 31, 121, 1117}
+    )
+
+
 def copy_verified_stream(
     reader: BinaryIO,
     partial_path: str | Path,
@@ -388,6 +397,7 @@ def copy_verified_stream(
     expected_size: int,
     expected_sha256: str,
     chunk_size: int = 128 * 1024,
+    progress: Callable[[int, int, bool], None] | None = None,
 ) -> None:
     """Copy from byte zero into a fresh partial and verify before return."""
     if chunk_size <= 0:
@@ -397,19 +407,24 @@ def copy_verified_stream(
     digest = hashlib.sha256()
     total = 0
     with _open_fresh_partial(partial) as output:
+        next_report = 8 * 1024 * 1024
+        if progress:
+            progress(0, expected_size, False)
         while True:
             try:
                 chunk = reader.read(chunk_size)
             except OSError as exc:
                 # Keep the original file handle. A failed read may have
                 # advanced it even when no bytes reached the destination.
-                if not (
-                    isinstance(exc, TimeoutError)
-                    or exc.errno in {errno.EIO, errno.ETIMEDOUT, errno.EAGAIN}
-                    or getattr(exc, "winerror", None) in {21, 23, 31, 121, 1117}
-                    or (os.name == "nt" and exc.errno == errno.EINVAL)
-                ) or not reader.seekable():
+                # Windows CRT can map device read failures to EINVAL.
+                retry = transient_io_error(exc) or (
+                    os.name == "nt" and exc.errno == errno.EINVAL
+                    and not isinstance(exc, IntegrityError)
+                )
+                if not retry or not reader.seekable():
                     raise
+                if progress:
+                    progress(total, expected_size, True)
                 time.sleep(0.5)
                 if reader.seek(total) != total:
                     raise
@@ -419,6 +434,9 @@ def copy_verified_stream(
             output.write(chunk)
             total += len(chunk)
             digest.update(chunk)
+            if progress and (total >= next_report or total == expected_size):
+                progress(total, expected_size, False)
+                next_report = total + 8 * 1024 * 1024
         output.flush()
         os.fsync(output.fileno())
     if total != expected_size or digest.hexdigest() != expected_sha256:
@@ -628,6 +646,7 @@ def sync_device(
     library_root: str | Path,
     db_path: str | Path,
     contracts_dir: str | Path | None = None,
+    progress: Callable[[int, int, bool], None] | None = None,
 ) -> SyncSummary:
     """Synchronize all validated manifest recordings from a read-only Device."""
     mount = Path(mount_root)
@@ -707,6 +726,7 @@ def sync_device(
                     partial_path,
                     expected_size=expected_size,
                     expected_sha256=expected_sha,
+                    progress=progress,
                 )
 
             # Re-check immediately before publication as well. This protects the

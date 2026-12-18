@@ -3,7 +3,6 @@
 import argparse
 import array
 import ctypes
-import errno
 import json
 import os
 import statistics
@@ -23,7 +22,7 @@ from m5daylog.capacity import CapacityStatus, VerifiedSession, probe_capacity
 from m5daylog.cli import inspect_device
 from m5daylog.db import resolve_db_path
 from m5daylog.release import SyncReleaseCoordinator, UsbSessionIoGate
-from m5daylog.sync import IntegrityError, resolve_library_root, sync_device
+from m5daylog.sync import resolve_library_root, sync_device, transient_io_error
 from m5daylog.windows_capacity import WindowsCapacityReader
 from m5daylog.windows_release import NativeWin32DeviceApi, WindowsHostReleasePort
 
@@ -101,8 +100,25 @@ def set_clock(cdc, expected_id):
 
 
 def copy_recordings(root):
+    number = 0
+
+    def report(done, size, retry):
+        nonlocal number
+        if not done and not retry:
+            number += 1
+        action = "再読み込み" if retry else "コピー"
+        print(
+            f"今回の{number}本目 {action} {done * 100 // max(1, size)}% "
+            f"({done / 1048576:.2f}/{size / 1048576:.2f} MiB)",
+            flush=True,
+        )
+
     result = sync_device(
-        root, library_root=LIB, db_path=DB, contracts_dir=ROOT / "contracts"
+        root,
+        library_root=LIB,
+        db_path=DB,
+        contracts_dir=ROOT / "contracts",
+        progress=report,
     )
     print(
         f"Copied {result.copied}, existing {result.reused}, conflicts {result.conflicts}",
@@ -149,12 +165,7 @@ def release(root, *, adjust_clock=True):
             result = copy_recordings(root)
         except OSError as exc:
             print(f"コピー失敗 errno={exc.errno} winerror={getattr(exc, 'winerror', None)}")
-            transient = (
-                isinstance(exc, TimeoutError)
-                or exc.errno in {errno.EIO, errno.ETIMEDOUT, errno.EAGAIN}
-                or getattr(exc, "winerror", None) in {21, 23, 31, 121, 1117}
-            )
-            if isinstance(exc, IntegrityError) or not transient:
+            if not transient_io_error(exc):
                 raise
             print("コピー中に入出力エラーが発生しました。2秒後に接続を再確認します。")
             time.sleep(2)
