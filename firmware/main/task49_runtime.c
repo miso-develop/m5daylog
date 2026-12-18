@@ -384,7 +384,7 @@ void app_main(void) {
 
     // Maintain power before any persistent-state inspection. On an armed boot,
     // only the physical active-low WAKE button may authorize fresh recovery.
-    // HOST_UNRESOLVED always classifies as STAY_SHUTDOWN, even with WAKE held.
+    // A regular WAKE never clears unresolved storage ownership.
     if (recorder_power_enable_hold() != ESP_OK) {
         return;
     }
@@ -412,6 +412,20 @@ void app_main(void) {
                  : (action == SHUTDOWN_ARMED_BOOT_MANUAL_RESUME
                         ? "manual-resume"
                         : "stay-shutdown"));
+    // Physical recovery for an interrupted USB session. Sample the live
+    // button, not the sticky boot flag. Never claim a successful USB eject.
+    if (action == SHUTDOWN_ARMED_BOOT_STAY_SHUTDOWN && manual_wake &&
+        esp_reset_reason() == ESP_RST_POWERON) {
+        unsigned held = 0;
+        while (held < 60 && recorder_power_wake_pressed_now()) {
+            vTaskDelay(pdMS_TO_TICKS(100));
+            ++held;
+        }
+        if (held == 60 && recorder_power_wake_pressed_now() &&
+            shutdown_armed_begin_manual_repair() == ESP_OK) {
+            action = SHUTDOWN_ARMED_BOOT_MANUAL_RESUME;
+        }
+    }
     if (action == SHUTDOWN_ARMED_BOOT_STAY_SHUTDOWN) {
         recorder_shutdown_armed_now();
         return;

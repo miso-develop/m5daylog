@@ -107,6 +107,18 @@ esp_err_t shutdown_armed_mark_host_unresolved(void) {
     return shutdown_armed_write(SHUTDOWN_LIFECYCLE_HOST_UNRESOLVED);
 }
 
+esp_err_t shutdown_armed_begin_manual_repair(void) {
+    shutdown_lifecycle_state_t state;
+    esp_err_t err = shutdown_armed_read_state(&state);
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (state != SHUTDOWN_LIFECYCLE_HOST_UNRESOLVED) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return shutdown_armed_write(SHUTDOWN_LIFECYCLE_WAKE_RECOVERY_PENDING);
+}
+
 esp_err_t shutdown_armed_commit(void) {
     return shutdown_armed_write(SHUTDOWN_LIFECYCLE_ARMED);
 }
@@ -181,6 +193,10 @@ esp_err_t shutdown_armed_read(bool *armed) {
 }
 
 esp_err_t shutdown_armed_mark_host_unresolved(void) {
+    return ESP_ERR_NOT_SUPPORTED;
+}
+
+esp_err_t shutdown_armed_begin_manual_repair(void) {
     return ESP_ERR_NOT_SUPPORTED;
 }
 

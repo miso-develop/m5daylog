@@ -42,6 +42,10 @@ esp_err_t shutdown_armed_read(bool *armed);
 // SHUTDOWN_ARMED.
 esp_err_t shutdown_armed_mark_host_unresolved(void);
 
+// Explicit offline repair after prolonged physical WAKE at cold boot.
+// Only enters pending recovery, never a normal boot or a completed release.
+esp_err_t shutdown_armed_begin_manual_repair(void);
+
 // Transition the durable lifecycle to SHUTDOWN_ARMED after host I/O is proven
 // unreachable and deferred writes/storage release have completed.
 esp_err_t shutdown_armed_commit(void);

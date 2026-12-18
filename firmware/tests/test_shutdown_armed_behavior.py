@@ -160,7 +160,19 @@ HARNESS = r"""
         CHECK(action == SHUTDOWN_ARMED_BOOT_STAY_SHUTDOWN);
         CHECK(g_value == 2);
 
-        /* Only the durable post-quiescence transition may authorize WAKE later. */
+        /* A deliberate repair must still pass pending recovery. */
+        CHECK(shutdown_armed_begin_manual_repair() == ESP_OK);
+        CHECK(g_value == 3);
+        CHECK(shutdown_armed_begin_manual_repair() == ESP_ERR_INVALID_STATE);
+        CHECK(shutdown_armed_boot_action(false, &action) == ESP_OK);
+        CHECK(action == SHUTDOWN_ARMED_BOOT_STAY_SHUTDOWN);
+        CHECK(shutdown_armed_boot_action(true, &action) == ESP_OK);
+        CHECK(action == SHUTDOWN_ARMED_BOOT_MANUAL_RESUME);
+        CHECK(shutdown_armed_complete_wake_recovery() == ESP_OK);
+        CHECK(shutdown_armed_begin_manual_repair() == ESP_ERR_INVALID_STATE);
+        CHECK(shutdown_armed_mark_host_unresolved() == ESP_OK);
+
+        /* Normal release remains unchanged. */
         CHECK(shutdown_armed_commit() == ESP_OK);
         CHECK(g_value == 1);
         CHECK(shutdown_armed_boot_action(false, &action) == ESP_OK);

@@ -13,6 +13,7 @@ extern "C" {
 esp_err_t recorder_power_enable_hold(void);
 esp_err_t recorder_power_release_hold(void);
 esp_err_t recorder_power_manual_wake_asserted(bool *asserted);
+bool recorder_power_wake_pressed_now(void);
 esp_err_t recorder_power_init(void);
 esp_err_t recorder_power_read_battery_mv(int *battery_mv);
 void recorder_power_deinit(void);

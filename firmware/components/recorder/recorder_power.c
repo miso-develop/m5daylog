@@ -120,6 +120,10 @@ esp_err_t recorder_power_release_hold(void) {
     return ESP_OK;
 }
 
+bool recorder_power_wake_pressed_now(void) {
+    return gpio_get_level((gpio_num_t)RECORDER_WAKE_BUTTON_PIN) == 0;
+}
+
 esp_err_t recorder_power_manual_wake_asserted(bool *asserted) {
     esp_err_t err;
     bool pressed_now;
@@ -132,7 +136,7 @@ esp_err_t recorder_power_manual_wake_asserted(bool *asserted) {
     if (err != ESP_OK) {
         return err;
     }
-    pressed_now = gpio_get_level((gpio_num_t)RECORDER_WAKE_BUTTON_PIN) == 0;
+    pressed_now = recorder_power_wake_pressed_now();
     *asserted = s_boot_wake_pressed || pressed_now;
     return ESP_OK;
 }
