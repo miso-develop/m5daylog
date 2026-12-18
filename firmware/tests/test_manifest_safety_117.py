@@ -696,6 +696,39 @@ def test_manual_wake_reuses_only_indexed_digest(native_manifest, tmp_path):
     assert final.read_bytes() == saved
 
 
+def test_boot_scan_after_32_existing_and_32_rotations(native_manifest, tmp_path):
+    # Simulate 16 hours of half-hour segments on an already populated card.
+    # Sparse payloads exercise the real headers and sizes without storing PCM.
+    import struct
+
+    native_manifest.manifest_test_reset()
+    size = 57606188
+    header = bytearray(_wav())
+    struct.pack_into("<I", header, 4, size - 8)
+    struct.pack_into("<I", header, 40, size - 44)
+    rows = []
+    folder = tmp_path / "recordings" / "2026-10-13"
+    folder.mkdir(parents=True)
+    for n in range(1, 65):
+        row = _entry(n)
+        row.update(sizeBytes=size, durationMs=1800192)
+        rows.append(row)
+        with (tmp_path / row["filename"]).open("wb") as wav:
+            wav.write(header)
+            wav.truncate(size)
+    final, temp = _create(tmp_path, rows)
+    # The last short recording reached disk but was not yet indexed.
+    tail = _wav(bytes(32000))
+    (tmp_path / _entry(65)["filename"]).write_bytes(tail)
+    args = (native_manifest, folder.parent, final, temp)
+    for added in (1, 0):
+        assert _scan(*args, wake=True) == (True, added, 0)
+        indexed = json.loads(final.read_bytes())["recordings"]
+        assert len(indexed) == 65
+        assert indexed[-1]["sha256"] == hashlib.sha256(tail).hexdigest()
+        assert native_manifest.manifest_test_memory_live() == 0
+
+
 def test_reverse_completeness_missing_committed_wav_fails_and_recovers(
     native_manifest, tmp_path, monkeypatch
 ):
