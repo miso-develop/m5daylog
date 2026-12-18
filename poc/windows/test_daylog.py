@@ -4,11 +4,13 @@ import json
 import sys
 import tempfile
 import wave
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import TestCase
 from unittest.mock import patch
 
 import daylog as d
+from discharge import measured_curve, remaining, update_curve
 
 sys.path.insert(0, str(d.ROOT / "pc/tests"))
 from test_sync import DEVICE_ID, write_device
@@ -110,12 +112,46 @@ class ClockTests(TestCase):
 
 
 class BatteryTests(TestCase):
+    def test_curve(self):
+        start = dict(event="state", to="RECORDING", batteryMv=4170,
+                     timestamp="2026-01-01T23:00:00+09:00")
+        stop = {"event": "state", "from": "RECORDING", "to": "LOW_BATTERY_STOP",
+                "batteryMv": 3598, "timestamp": "2026-01-02T00:30:00+09:00"}
+        samples = {1: 4000, 2: 3800}
+        points = measured_curve(start, stop, samples)
+        self.assertEqual(remaining(points, 3900), 2700)
+        self.assertEqual(remaining(points, 3598), 0)
+        self.assertIsNone(remaining(points, 4200))
+        self.assertIsNone(remaining(points, None))
+        self.assertEqual(measured_curve(start, dict(stop, to="ERROR"), samples), [])
+        self.assertEqual(measured_curve(start, dict(stop, to="USB_PREPARE"), samples), [])
+        self.assertEqual(measured_curve(start, stop, {1: 4000, 3: 3800}), [])
+        self.assertEqual(measured_curve(start, dict(stop, timestamp=None), samples), [])
+        self.assertEqual(remaining([(0, 4150), (1800, 3900), (3600, 3910),
+                                    (5400, 3600)], 3900), 1800)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "LIB", Path(tmp) / "out"):
+            root = Path(tmp) / "card"
+            log = root / "M5DAYLOG/events.jsonl"
+            log.parent.mkdir(parents=True)
+            events = [start, *[dict(event="rotation_battery", segment=n, batteryMv=mv)
+                               for n, mv in samples.items()], stop,
+                      dict(event="state", to="RECOVER"), dict(start, batteryMv=3900)]
+            log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+            with patch("sys.stdout", new_callable=io.StringIO) as out:
+                d.report_battery(root)
+            self.assertIn("残り約45分", out.getvalue())
+            folder = d.LIB / "battery"
+            self.assertEqual(update_curve(folder, []), points)
+            self.assertNotIn("2026", (folder / "discharge.csv").read_text())
+            ET.parse(folder / "discharge.svg")
+            self.assertFalse((root / "battery").exists())
+
     def test_battery(self):
         self.assertEqual(d.battery_text(None), "測定値なし")
         self.assertIn("約50%", d.battery_text(3900))
         self.assertIn("約100%", d.battery_text(4200))
         self.assertIn("約0%", d.battery_text(3550))
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(d, "LIB", Path(tmp) / "out"):
             root = Path(tmp)
             d.report_battery(root)
             log = root / "M5DAYLOG/events.jsonl"
@@ -166,6 +202,7 @@ class BatteryTests(TestCase):
 
 def main():
     BatteryTests().test_battery()
+    BatteryTests().test_curve()
     ClockTests().test_intake()
     ClockTests().test_clock()
     with tempfile.TemporaryDirectory() as name:

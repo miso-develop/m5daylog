@@ -14,6 +14,7 @@ import winreg
 from datetime import datetime, timezone
 from pathlib import Path
 
+from discharge import measured_curve, time_hint, update_curve
 from enhance import generate
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -115,6 +116,7 @@ def report_battery(root):
     sessions = []
     active = False
     samples = None
+    calibration = None
     try:
         with (root / "M5DAYLOG/events.jsonl").open("rb") as log:
             for line in log:
@@ -134,6 +136,7 @@ def report_battery(root):
                     continue
                 state = row.get("to")
                 if state == "RECORDING":
+                    start_event = row
                     samples = {}
                     sessions = sessions[-1:] + [[row.get("batteryMv"), samples, None, "終了記録なし"]]
                     active = True
@@ -147,6 +150,8 @@ def report_battery(root):
                     and state in stops
                 ):
                     sessions[-1][2:] = [row.get("batteryMv"), stops[state]]
+                    if state == "LOW_BATTERY_STOP":
+                        calibration = (start_event, row, samples)
                     active = False
     except FileNotFoundError:
         return
@@ -155,12 +160,22 @@ def report_battery(root):
         return
     if not sessions:
         return
+    points = measured_curve(*calibration) if calibration else []
+    try:
+        points = update_curve(LIB / "battery", points)
+    except OSError:
+        print("放電曲線を読み書きできませんでした。録音の取り込みは続行します。")
     print("推定録音残量（3.60～4.20 Vの電圧目安、USB給電中は高めに出る場合があります）")
+    if points:
+        print("残り時間は低電圧停止までの実測曲線に基づく目安です（各測定時点）。")
+    else:
+        print("残り時間は、分割2回以上の低電圧停止記録が揃うと表示します。")
     for label, (start, samples, end, reason) in zip(["前回", "直近"][-len(sessions):], sessions):
-        print(f"{label} 開始 {battery_text(start)} → 終了 {battery_text(end)} [{reason}]")
+        print(f"{label} 開始 {battery_text(start)}{time_hint(points, start)}"
+              f" → 終了 {battery_text(end)}{time_hint(points, end)} [{reason}]")
         for segment, mv in sorted(samples.items()):
             hours, minutes = divmod(segment * 30, 60)
-            print(f"  約{hours:02d}:{minutes:02d} 経過  {battery_text(mv)}")
+            print(f"  約{hours:02d}:{minutes:02d} 経過  {battery_text(mv)}{time_hint(points, mv)}")
 
 
 def copy_recordings(root):
