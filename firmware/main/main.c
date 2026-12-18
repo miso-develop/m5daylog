@@ -58,7 +58,7 @@ static const char *TAG = "m5daylog";
 //   enqueue and immediately moves the lifecycle to ERROR.
 // - Quiescent teardown disables RX before the final overflow drain.
 // - Terminal finalize is idempotent: no double close and no double rename.
-// - Midnight date directories never mix, and PC syncs only finalized `.wav`.
+// - Segments belong to their start date. PC syncs only finalized `.wav`.
 //
 // Bounded producer/consumer over the 32KB x 2 ping-pong pipeline:
 // - recorder_capture_task (priority 5) owns the PDM handle and DMA scratch.
@@ -72,7 +72,7 @@ static const char *TAG = "m5daylog";
 // - recorder_writer_task (priority 4) owns the current segment sink. It
 //   drains full slots; each slow SD write runs WITHOUT the pipeline lock
 //   so capture keeps filling the other slot — long SD writes are exactly
-//   what the second slot absorbs. Task #45 rotation (30min / midnight)
+//   what the second slot absorbs. Task #45 rotation (30min)
 //   file ops (close + rename + new open) also run WITHOUT the pipeline
 //   lock and WITHOUT stopping capture, so the other slot absorbs the
 //   switch and the unintended rotation gap stays within <=100ms.
@@ -1152,14 +1152,17 @@ static void recorder_writer_task(void *arg) {
         {
             char now_date[RECORDER_DATE_STR_LEN];
             char now_time[RECORDER_TIME_STR_LEN];
-            bool date_changed = false;
             wav_rotate_events_t ev = { false, false, false };
             wav_rotate_reason_t reason = WAV_ROTATE_NONE;
 
-            recorder_current_date_time(now_date, now_time);
-            date_changed = (strcmp(now_date, seg_date) != 0);
+            // Keep the fixed PCM length across midnight. A short segment
+            // would need a full SD reread for SHA-256 while capture runs.
+            // Sample the next start date when opening the following WAV.
+            if (seg_bytes < ROTATED_PCM_BYTES) {
+                continue;
+            }
             reason = wav_rotation_should_rotate(seg_bytes / RECORDER_BYTE_RATE, seg_bytes,
-                                                date_changed, &ev);
+                                                false, &ev);
             if (reason == WAV_ROTATE_USB ||
                 reason == WAV_ROTATE_LOW_BATTERY ||
                 reason == WAV_ROTATE_STOP_REQUEST) {
@@ -1243,7 +1246,6 @@ static void recorder_writer_task(void *arg) {
                 }
                 memcpy(s_seg_part, s_rot_part, sizeof(s_seg_part));
                 memcpy(s_seg_wav, s_rot_wav, sizeof(s_seg_wav));
-                memcpy(seg_date, now_date, sizeof(seg_date));
                 wav_rotation_state_init(&s_seg_state, s_seg_part, s_seg_wav);
                 seg_bytes = 0;
                 rotation_hash_begin();

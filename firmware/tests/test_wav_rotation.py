@@ -272,7 +272,7 @@ def test_main_wires_rotation_idempotent():
     assert "finalize_called" in main or "finalize_once" in main
     assert "no double close" in main.lower()
     assert "no double rename" in main.lower()
-    # All five trigger families are covered in code/comments.
+    # The recorder keeps a fixed-length segment across midnight.
     lowered = main.lower()
     assert "30" in main and ("midnight" in lowered)
     assert "usb" in lowered
@@ -281,8 +281,15 @@ def test_main_wires_rotation_idempotent():
     # Stage markers for boundary evidence (decode/duration/event log).
     assert "stage: rotate" in main
     assert "stage: finalize" in main
-    # Date directories never mix across midnight.
-    assert "never mix" in lowered or "never mixes" in lowered
+    # Avoid a partial-file SHA reread at midnight. Sample the new date
+    # only after rotation, before constructing the following WAV path.
+    guard = main.index("if (seg_bytes < ROTATED_PCM_BYTES)")
+    rotate = main.index("wav_rotation_should_rotate(", guard)
+    assert "continue;" in main[guard:rotate]
+    assert "false, &ev" in main[rotate:main.index(";", rotate)]
+    assert main.index("recorder_current_date_time(now_date, now_time)", rotate) < main.index(
+        "wav_rotation_build_part_path(", rotate
+    )
     # PC syncs only finalized files.
     assert "PC syncs only" in main or ".wav" in main
 
